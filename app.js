@@ -16,6 +16,14 @@ const taskSchema = z
   })
   .strict();
 
+const externalTodosSchema = z.array(
+  z.object({
+    id: z.number().int().positive(),
+    title: z.string().trim().min(1).max(200),
+    completed: z.boolean(),
+  }),
+).max(20);
+
 const initialTasks = [
   {
     title: "Review Q4 product roadmap",
@@ -42,11 +50,15 @@ const initialTasks = [
 
 const app = document.querySelector("#app");
 const tasks = [...initialTasks];
+const analyticsEndpoint = "https://jsonplaceholder.typicode.com/todos?_limit=20";
+let analyticsLoaded = false;
 
 const icon = (name, className = "h-5 w-5") => {
   const paths = {
     grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
+    chart: '<path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-5 5"/>',
+    settings: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
     bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
@@ -128,6 +140,130 @@ function renderTasks() {
   count.textContent = `${tasks.length} tasks`;
 }
 
+function renderOverview() {
+  const completed = tasks.filter((task) => task.status === "Done").length;
+  const inProgress = tasks.filter((task) => task.status === "In progress").length;
+  const summary = document.querySelector("#overview-summary");
+  if (!summary) return;
+  summary.innerHTML = `
+    <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <p class="text-sm text-slate-500">Total tasks</p><p class="mt-2 text-3xl font-semibold">${tasks.length}</p>
+    </article>
+    <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <p class="text-sm text-slate-500">In progress</p><p class="mt-2 text-3xl font-semibold text-indigo-600">${inProgress}</p>
+    </article>
+    <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <p class="text-sm text-slate-500">Completed</p><p class="mt-2 text-3xl font-semibold text-emerald-600">${completed}</p>
+    </article>`;
+}
+
+function renderExternalAnalytics(items) {
+  const complete = items.filter((item) => item.completed).length;
+  const pending = items.length - complete;
+  const content = document.querySelector("#analytics-results");
+  content.replaceChildren();
+
+  const summary = document.createElement("div");
+  summary.className = "grid gap-4 sm:grid-cols-3";
+  summary.innerHTML = `
+    <div class="rounded-lg bg-slate-50 p-4"><p class="text-sm text-slate-500">Sample items</p><p class="mt-1 text-2xl font-semibold">${items.length}</p></div>
+    <div class="rounded-lg bg-emerald-50 p-4"><p class="text-sm text-emerald-700">Completed</p><p class="mt-1 text-2xl font-semibold text-emerald-800">${complete}</p></div>
+    <div class="rounded-lg bg-amber-50 p-4"><p class="text-sm text-amber-700">Open</p><p class="mt-1 text-2xl font-semibold text-amber-800">${pending}</p></div>`;
+
+  const heading = document.createElement("h3");
+  heading.className = "mt-6 font-semibold";
+  heading.textContent = "Sample tasks from the public API";
+  const list = document.createElement("ul");
+  list.className = "mt-3 divide-y divide-slate-100";
+  for (const item of items.slice(0, 5)) {
+    const row = document.createElement("li");
+    row.className = "flex items-center justify-between gap-4 py-3 text-sm";
+    const title = document.createElement("span");
+    title.className = "min-w-0 break-words text-slate-700";
+    title.textContent = item.title;
+    const status = document.createElement("span");
+    status.className = item.completed ? "shrink-0 text-emerald-700" : "shrink-0 text-slate-500";
+    status.textContent = item.completed ? "Completed" : "Open";
+    row.append(title, status);
+    list.append(row);
+  }
+  content.append(summary, heading, list);
+}
+
+async function loadAnalytics() {
+  const status = document.querySelector("#analytics-status");
+  const refresh = document.querySelector("#analytics-refresh");
+  if (!status || !refresh) return;
+
+  status.textContent = "Loading sample analytics…";
+  status.className = "mt-3 text-sm text-slate-500";
+  refresh.disabled = true;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(analyticsEndpoint, {
+      method: "GET",
+      mode: "cors",
+      credentials: "omit",
+      redirect: "error",
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) throw new Error(`The API returned HTTP ${response.status}.`);
+    if (!response.headers.get("content-type")?.includes("application/json")) {
+      throw new Error("The API returned an unexpected content type.");
+    }
+
+    const body = await response.text();
+    if (body.length > 32_768) throw new Error("The API response exceeded the size limit.");
+    let payload;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      throw new Error("The API response was not valid JSON.");
+    }
+
+    const result = externalTodosSchema.safeParse(payload);
+    if (!result.success) throw new Error("The API response did not match the expected data format.");
+    renderExternalAnalytics(result.data);
+    status.textContent = "Sample analytics loaded from JSONPlaceholder.";
+    status.className = "mt-3 text-sm text-emerald-700";
+    analyticsLoaded = true;
+  } catch (error) {
+    const message = error instanceof Error && error.name === "AbortError"
+      ? "The analytics request timed out. Try again."
+      : error instanceof Error
+        ? error.message
+        : "An unexpected error occurred.";
+    status.textContent = `Unable to load analytics: ${message}`;
+    status.className = "mt-3 text-sm text-rose-700";
+  } finally {
+    window.clearTimeout(timeout);
+    refresh.disabled = false;
+  }
+}
+
+function showPage() {
+  const requestedPage = window.location.hash.slice(1) || "overview";
+  const page = ["overview", "tasks", "analytics", "settings"].includes(requestedPage)
+    ? requestedPage
+    : "overview";
+
+  document.querySelectorAll("[data-page]").forEach((section) => {
+    section.classList.toggle("hidden", section.dataset.page !== page);
+  });
+  document.querySelectorAll("[data-nav]").forEach((link) => {
+    const active = link.dataset.nav === page;
+    link.className = active
+      ? "flex items-center gap-3 rounded-lg bg-indigo-50 px-3 py-2.5 text-sm font-medium text-indigo-700"
+      : "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50";
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+
+  if (page === "analytics" && !analyticsLoaded) loadAnalytics();
+}
+
 app.innerHTML = `
   <div class="min-h-screen">
     ${renderBanner()}
@@ -147,24 +283,43 @@ app.innerHTML = `
       <aside class="border-b border-slate-200 bg-white p-4 md:w-60 md:shrink-0 md:border-b-0 md:border-r md:p-5">
         <p class="mb-3 px-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Workspace</p>
         <nav class="flex gap-2 md:flex-col" aria-label="Main navigation">
-          <a class="flex items-center gap-3 rounded-lg bg-indigo-50 px-3 py-2.5 text-sm font-medium text-indigo-700" href="#overview" aria-current="page">
+          <a class="flex items-center gap-3 rounded-lg bg-indigo-50 px-3 py-2.5 text-sm font-medium text-indigo-700" href="#overview" data-nav="overview" aria-current="page">
             ${icon("grid", "h-4 w-4")} Overview
           </a>
-          <a class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" href="#tasks">
+          <a class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" href="#tasks" data-nav="tasks">
             ${icon("check", "h-4 w-4")} Tasks
+          </a>
+          <a class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" href="#analytics" data-nav="analytics">
+            ${icon("chart", "h-4 w-4")} Analytics
+          </a>
+          <a class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" href="#settings" data-nav="settings">
+            ${icon("settings", "h-4 w-4")} Settings
           </a>
         </nav>
       </aside>
 
-      <main id="overview" class="min-w-0 flex-1 p-5 md:p-8">
+      <main class="min-w-0 flex-1 p-5 md:p-8">
+        <section data-page="overview">
         <div class="mb-6">
           <p id="today-date" class="text-sm text-slate-500"></p>
           <h1 class="mt-1 text-2xl font-semibold tracking-tight">Good morning</h1>
           <p class="mt-1 text-sm text-slate-500">Here’s what’s happening in your workspace.</p>
         </div>
+        <div id="overview-summary" class="grid gap-4 sm:grid-cols-3"></div>
+        <div class="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 class="font-semibold">Your workspace at a glance</h2>
+          <p class="mt-1 text-sm text-slate-500">Manage tasks, explore sample analytics, or update your preferences from the navigation.</p>
+          <a class="mt-4 inline-flex rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700" href="#tasks">Go to tasks</a>
+        </div>
+        </section>
 
+        <section class="hidden" data-page="tasks">
+        <div class="mb-6">
+          <h1 class="text-2xl font-semibold tracking-tight">Tasks</h1>
+          <p class="mt-1 text-sm text-slate-500">Create and track your workspace tasks.</p>
+        </div>
         <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-          <section id="tasks" aria-labelledby="tasks-heading">
+          <section aria-labelledby="tasks-heading">
             <div class="mb-4 flex items-center justify-between">
               <div>
                 <h2 id="tasks-heading" class="text-lg font-semibold">Your tasks</h2>
@@ -213,21 +368,74 @@ app.innerHTML = `
             </form>
           </section>
         </div>
+        </section>
+
+        <section class="hidden" data-page="analytics">
+          <div class="mb-6">
+            <h1 class="text-2xl font-semibold tracking-tight">Analytics</h1>
+            <p class="mt-1 text-sm text-slate-500">A small sample report from a public API, separate from your workspace tasks.</p>
+          </div>
+          <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h2 class="font-semibold">External sample data</h2>
+              <button id="analytics-refresh" class="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60" type="button">Refresh</button>
+            </div>
+            <p id="analytics-status" class="mt-3 text-sm text-slate-500" role="status" aria-live="polite">Analytics will load when you open this page.</p>
+            <div id="analytics-results" class="mt-5"></div>
+          </div>
+        </section>
+
+        <section class="hidden" data-page="settings">
+          <div class="mb-6">
+            <h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
+            <p class="mt-1 text-sm text-slate-500">Workspace preferences.</p>
+          </div>
+          <div class="max-w-2xl rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 class="font-semibold">Preferences</h2>
+            <p class="mt-1 text-sm text-slate-500">These settings are local to this browser.</p>
+            <label class="mt-5 flex items-center justify-between gap-4 border-t border-slate-100 pt-4 text-sm">
+              <span><span class="block font-medium text-slate-800">Workspace notifications</span><span class="text-slate-500">Show task and workspace updates.</span></span>
+              <input id="notifications-setting" class="h-4 w-4 accent-indigo-600" type="checkbox" checked />
+            </label>
+            <p id="settings-status" class="mt-3 text-sm text-slate-500" role="status"></p>
+          </div>
+        </section>
       </main>
     </div>
   </div>`;
 
 renderTasks();
+renderOverview();
 document.querySelector("#today-date").textContent = new Intl.DateTimeFormat("en", {
   weekday: "long",
   month: "long",
   day: "numeric",
   year: "numeric",
 }).format(new Date());
+showPage();
+
+window.addEventListener("hashchange", showPage);
 
 document.querySelector(".banner-dismiss")?.addEventListener("click", () => {
   document.querySelector(".system-banner")?.remove();
 });
+
+const notificationsSetting = document.querySelector("#notifications-setting");
+const settingsStatus = document.querySelector("#settings-status");
+try {
+  notificationsSetting.checked = localStorage.getItem("pulseworks-notifications") !== "off";
+} catch {
+  settingsStatus.textContent = "Browser storage is unavailable; this preference will not persist.";
+}
+notificationsSetting.addEventListener("change", () => {
+  try {
+    localStorage.setItem("pulseworks-notifications", notificationsSetting.checked ? "on" : "off");
+    settingsStatus.textContent = "Preference saved on this device.";
+  } catch {
+    settingsStatus.textContent = "Unable to save this preference in browser storage.";
+  }
+});
+document.querySelector("#analytics-refresh").addEventListener("click", loadAnalytics);
 
 const form = document.querySelector("#task-form");
 form.addEventListener("submit", (event) => {
@@ -248,6 +456,7 @@ form.addEventListener("submit", (event) => {
 
   tasks.unshift({ ...result.data, status: "To do" });
   renderTasks();
+  renderOverview();
   form.reset();
   document.querySelector("#form-success").textContent = "Task added.";
 });

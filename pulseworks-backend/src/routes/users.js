@@ -1,0 +1,84 @@
+import { Router } from "express";
+import mongoose from "mongoose";
+import Task from "../models/Task.js";
+import User from "../models/User.js";
+
+const router = Router();
+const userFields = ["name", "email"];
+
+function getUserInput(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    const error = new Error("Request body must be a JSON object.");
+    error.status = 400;
+    throw error;
+  }
+
+  const input = Object.fromEntries(
+    userFields.filter((field) => Object.hasOwn(body, field)).map((field) => [field, body[field]]),
+  );
+  if (Object.keys(input).length === 0) {
+    const error = new Error("Provide at least one supported user field.");
+    error.status = 400;
+    throw error;
+  }
+
+  return input;
+}
+
+function validateId(req, res, next) {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return next(Object.assign(new Error("Invalid user ID."), { status: 400 }));
+  }
+  next();
+}
+
+router.route("/")
+  .get(async (req, res, next) => {
+    try {
+      res.json(await User.find().sort({ createdAt: -1 }));
+    } catch (error) {
+      next(error);
+    }
+  })
+  .post(async (req, res, next) => {
+    try {
+      res.status(201).json(await User.create(getUserInput(req.body)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+router.route("/:id")
+  .get(validateId, async (req, res, next) => {
+    try {
+      const user = await User.findById(req.params.id);
+      if (!user) return next(Object.assign(new Error("User not found."), { status: 404 }));
+      res.json(user);
+    } catch (error) {
+      next(error);
+    }
+  })
+  .patch(validateId, async (req, res, next) => {
+    try {
+      const user = await User.findByIdAndUpdate(req.params.id, getUserInput(req.body), {
+        new: true,
+        runValidators: true,
+      });
+      if (!user) return next(Object.assign(new Error("User not found."), { status: 404 }));
+      res.json(user);
+    } catch (error) {
+      next(error);
+    }
+  })
+  .delete(validateId, async (req, res, next) => {
+    try {
+      const user = await User.findByIdAndDelete(req.params.id);
+      if (!user) return next(Object.assign(new Error("User not found."), { status: 404 }));
+      await Task.updateMany({ assignedTo: user._id }, { $set: { assignedTo: null } });
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
+
+export default router;

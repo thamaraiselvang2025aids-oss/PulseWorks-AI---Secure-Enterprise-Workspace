@@ -6,6 +6,7 @@ const taskSchema = z
     title: z.string().trim().min(3, "Add at least 3 characters to the title.").max(80, "Keep the title under 80 characters."),
     description: z.string().trim().max(240, "Keep the description under 240 characters."),
     priority: z.enum(["Low", "Medium", "High"]),
+    assignedTo: z.string(),
     dueDate: z.string().refine((value) => {
       if (value === "") return true;
       const date = new Date(`${value}T00:00:00.000Z`);
@@ -16,6 +17,28 @@ const taskSchema = z
   })
   .strict();
 
+const userSchema = z
+  .object({
+    name: z.string().trim().min(1, "Enter a name.").max(80, "Keep the name under 80 characters."),
+    email: z.string().trim().email("Enter a valid email address.").max(254, "Keep the email under 254 characters."),
+  })
+  .strict();
+
+const taskResponseSchema = z.object({
+  _id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  priority: z.enum(["Low", "Medium", "High"]),
+  dueDate: z.union([z.string(), z.null()]),
+  status: z.enum(["To do", "In progress", "Done"]),
+  assignedTo: z.union([
+    z.string(),
+    z.object({ _id: z.string(), name: z.string(), email: z.string() }),
+    z.null(),
+  ]),
+});
+const userResponseSchema = z.object({ _id: z.string(), name: z.string(), email: z.string() });
+
 const externalTodosSchema = z.array(
   z.object({
     id: z.number().int().positive(),
@@ -24,34 +47,51 @@ const externalTodosSchema = z.array(
   }),
 ).max(20);
 
-const initialTasks = [
-  {
-    title: "Review Q4 product roadmap",
-    description: "Align the next release priorities with the product team.",
-    priority: "High",
-    dueDate: "2026-11-28",
-    status: "In progress",
-  },
-  {
-    title: "Prepare customer feedback summary",
-    description: "Collect the latest notes and highlight recurring themes.",
-    priority: "Medium",
-    dueDate: "2026-11-30",
-    status: "To do",
-  },
-  {
-    title: "Update onboarding checklist",
-    description: "Make the first-week steps easier for new teammates to follow.",
-    priority: "Low",
-    dueDate: "",
-    status: "Done",
-  },
-];
-
 const app = document.querySelector("#app");
-const tasks = [...initialTasks];
+let tasks = [];
+let users = [];
+let tasksLoaded = false;
+let editingTaskId = null;
+let editingUserId = null;
+const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "http://localhost:3000/api").replace(/\/+$/, "");
 const analyticsEndpoint = "https://jsonplaceholder.typicode.com/todos?_limit=20";
 let analyticsLoaded = false;
+
+async function apiRequest(path, { method = "GET", body } = {}) {
+  const headers = { Accept: "application/json" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(`${apiBaseUrl}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let payload = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new Error("The API returned an invalid response.");
+    }
+  }
+  if (!response.ok) {
+    throw new Error(payload?.error?.message || `The API request failed with HTTP ${response.status}.`);
+  }
+  return payload;
+}
+
+function setStatusMessage(selector, message, tone = "neutral") {
+  const element = document.querySelector(selector);
+  if (!element) return;
+  const tones = {
+    neutral: "text-slate-500",
+    success: "text-emerald-700",
+    error: "text-rose-700",
+  };
+  element.textContent = message;
+  element.classList.remove("text-slate-500", "text-emerald-700", "text-rose-700");
+  element.classList.add(tones[tone]);
+}
 
 const icon = (name, className = "h-5 w-5") => {
   const paths = {
@@ -121,15 +161,75 @@ function taskCard(task) {
 
   const metadata = document.createElement("div");
   metadata.className = "mt-4 flex flex-wrap items-center gap-2";
-  metadata.innerHTML = `<span class="rounded-full px-2.5 py-1 text-xs font-medium ${priorityClass}">${task.priority} priority</span>
-    <span class="text-xs ${statusClass}">${task.status}</span>
-    ${task.dueDate ? `<span class="ml-auto flex items-center gap-1 text-xs text-slate-500">${icon("calendar", "h-3.5 w-3.5")}${escapeHtml(formatDate(task.dueDate))}</span>` : ""}`;
-  card.append(title, description, metadata);
+  const priority = document.createElement("span");
+  priority.className = `rounded-full px-2.5 py-1 text-xs font-medium ${priorityClass}`;
+  priority.textContent = `${task.priority} priority`;
+  const statusText = document.createElement("span");
+  statusText.className = `text-xs ${statusClass}`;
+  statusText.textContent = task.status;
+  metadata.append(priority, statusText);
+  if (task.dueDate) {
+    const dueDate = document.createElement("span");
+    dueDate.className = "ml-auto flex items-center gap-1 text-xs text-slate-500";
+    dueDate.innerHTML = `${icon("calendar", "h-3.5 w-3.5")}${escapeHtml(formatDate(task.dueDate))}`;
+    metadata.append(dueDate);
+  }
+
+  const assignedUser = typeof task.assignedTo === "object" && task.assignedTo
+    ? task.assignedTo
+    : users.find((user) => user._id === task.assignedTo);
+  if (assignedUser) {
+    const assignee = document.createElement("span");
+    assignee.className = "w-full text-xs text-slate-500";
+    assignee.textContent = `Assigned to ${assignedUser.name}`;
+    metadata.append(assignee);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3";
+  const statusSelect = document.createElement("select");
+  statusSelect.className = "form-control min-w-32 flex-1 text-sm";
+  statusSelect.setAttribute("aria-label", `Status for ${task.title}`);
+  for (const value of ["To do", "In progress", "Done"]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value;
+    option.selected = task.status === value;
+    statusSelect.append(option);
+  }
+  statusSelect.addEventListener("change", async () => {
+    const previousStatus = task.status;
+    statusSelect.disabled = true;
+    try {
+      await updateTask(task._id, { status: statusSelect.value });
+      setStatusMessage("#task-status", "Task status updated.", "success");
+    } catch (error) {
+      statusSelect.value = previousStatus;
+      setStatusMessage("#task-status", `Unable to update task: ${error.message}`, "error");
+    } finally {
+      statusSelect.disabled = false;
+    }
+  });
+
+  const editButton = document.createElement("button");
+  editButton.className = "rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50";
+  editButton.type = "button";
+  editButton.textContent = "Edit";
+  editButton.addEventListener("click", () => beginTaskEdit(task));
+
+  const deleteButton = document.createElement("button");
+  deleteButton.className = "rounded-lg border border-rose-200 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-50";
+  deleteButton.type = "button";
+  deleteButton.textContent = "Delete";
+  deleteButton.addEventListener("click", () => removeTask(task));
+  actions.append(statusSelect, editButton, deleteButton);
+  card.append(title, description, metadata, actions);
   return card;
 }
 
 function formatDate(value) {
-  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(new Date(`${value}T00:00:00`));
+  const dateOnly = value.slice(0, 10);
+  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(new Date(`${dateOnly}T00:00:00`));
 }
 
 function renderTasks() {
@@ -137,6 +237,12 @@ function renderTasks() {
   const count = document.querySelector("#task-count");
   if (!taskList || !count) return;
   taskList.replaceChildren(...tasks.map(taskCard));
+  if (tasksLoaded && tasks.length === 0) {
+    const emptyState = document.createElement("p");
+    emptyState.className = "rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500";
+    emptyState.textContent = "No tasks yet. Create your first task to get started.";
+    taskList.append(emptyState);
+  }
   count.textContent = `${tasks.length} tasks`;
 }
 
@@ -155,6 +261,183 @@ function renderOverview() {
     <article class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <p class="text-sm text-slate-500">Completed</p><p class="mt-2 text-3xl font-semibold text-emerald-600">${completed}</p>
     </article>`;
+}
+
+function renderAssigneeOptions(selectedId = document.querySelector("#assignedTo")?.value || "") {
+  const select = document.querySelector("#assignedTo");
+  if (!select) return;
+  select.replaceChildren(new Option("Unassigned", ""));
+  for (const user of users) {
+    select.add(new Option(`${user.name} (${user.email})`, user._id));
+  }
+  select.value = users.some((user) => user._id === selectedId) ? selectedId : "";
+}
+
+async function loadTasks() {
+  setStatusMessage("#task-status", "Loading tasks from the API...");
+  try {
+    const result = taskResponseSchema.array().safeParse(await apiRequest("/tasks"));
+    if (!result.success) throw new Error("The API returned tasks in an unexpected format.");
+    tasks = result.data;
+    tasksLoaded = true;
+    renderTasks();
+    renderOverview();
+    setStatusMessage("#task-status", `${tasks.length} tasks loaded.`, "success");
+  } catch (error) {
+    setStatusMessage("#task-status", `Unable to load tasks: ${error.message}`, "error");
+  }
+}
+
+async function updateTask(id, changes) {
+  const result = taskResponseSchema.safeParse(await apiRequest(`/tasks/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: changes,
+  }));
+  if (!result.success) throw new Error("The API returned an updated task in an unexpected format.");
+  tasks = tasks.map((task) => task._id === id ? result.data : task);
+  renderTasks();
+  renderOverview();
+  return result.data;
+}
+
+async function removeTask(task) {
+  if (!window.confirm(`Delete "${task.title}"? This cannot be undone.`)) return;
+  try {
+    await apiRequest(`/tasks/${encodeURIComponent(task._id)}`, { method: "DELETE" });
+    tasks = tasks.filter((item) => item._id !== task._id);
+    renderTasks();
+    renderOverview();
+    setStatusMessage("#task-status", "Task deleted.", "success");
+  } catch (error) {
+    setStatusMessage("#task-status", `Unable to delete task: ${error.message}`, "error");
+  }
+}
+
+function beginTaskEdit(task) {
+  editingTaskId = task._id;
+  document.querySelector("#title").value = task.title;
+  document.querySelector("#description").value = task.description;
+  document.querySelector("#priority").value = task.priority;
+  document.querySelector("#dueDate").value = task.dueDate ? task.dueDate.slice(0, 10) : "";
+  const assignedToId = typeof task.assignedTo === "object" && task.assignedTo
+    ? task.assignedTo._id
+    : task.assignedTo || "";
+  renderAssigneeOptions(assignedToId);
+  document.querySelector("#task-form-heading").textContent = "Edit task";
+  document.querySelector("#task-form-description").textContent = "Update the task details.";
+  document.querySelector("#task-submit-label").textContent = "Save changes";
+  document.querySelector("#cancel-task-edit").classList.remove("hidden");
+  document.querySelector("#form-success").textContent = "";
+  document.querySelector("#task-form").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function resetTaskForm() {
+  editingTaskId = null;
+  document.querySelector("#task-form").reset();
+  renderAssigneeOptions();
+  document.querySelector("#task-form-heading").textContent = "Create a task";
+  document.querySelector("#task-form-description").textContent = "Add a task to your workspace.";
+  document.querySelector("#task-submit-label").textContent = "Add task";
+  document.querySelector("#cancel-task-edit").classList.add("hidden");
+  document.querySelectorAll("#task-form .field-error").forEach((element) => { element.textContent = ""; });
+}
+
+function renderUsers() {
+  const list = document.querySelector("#user-list");
+  const count = document.querySelector("#user-count");
+  if (!list || !count) return;
+  list.replaceChildren();
+  count.textContent = `${users.length} ${users.length === 1 ? "person" : "people"}`;
+  if (!users.length) {
+    const emptyState = document.createElement("p");
+    emptyState.className = "text-sm text-slate-500";
+    emptyState.textContent = "No users yet. Add a person to assign tasks.";
+    list.append(emptyState);
+    return;
+  }
+
+  for (const user of users) {
+    const row = document.createElement("div");
+    row.className = "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3";
+    const details = document.createElement("div");
+    const name = document.createElement("p");
+    name.className = "font-medium text-slate-800";
+    name.textContent = user.name;
+    const email = document.createElement("p");
+    email.className = "text-sm text-slate-500";
+    email.textContent = user.email;
+    details.append(name, email);
+
+    const actions = document.createElement("div");
+    actions.className = "flex gap-2";
+    const edit = document.createElement("button");
+    edit.className = "rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50";
+    edit.type = "button";
+    edit.textContent = "Edit";
+    edit.addEventListener("click", () => beginUserEdit(user));
+    const remove = document.createElement("button");
+    remove.className = "rounded-lg border border-rose-200 px-3 py-1.5 text-sm text-rose-700 hover:bg-rose-50";
+    remove.type = "button";
+    remove.textContent = "Delete";
+    remove.addEventListener("click", () => removeUser(user));
+    actions.append(edit, remove);
+    row.append(details, actions);
+    list.append(row);
+  }
+}
+
+async function loadUsers() {
+  setStatusMessage("#user-status", "Loading users from the API...");
+  try {
+    const result = userResponseSchema.array().safeParse(await apiRequest("/users"));
+    if (!result.success) throw new Error("The API returned users in an unexpected format.");
+    users = result.data;
+    renderUsers();
+    renderAssigneeOptions();
+    setStatusMessage("#user-status", `${users.length} users loaded.`, "success");
+  } catch (error) {
+    setStatusMessage("#user-status", `Unable to load users: ${error.message}`, "error");
+  }
+}
+
+function beginUserEdit(user) {
+  editingUserId = user._id;
+  document.querySelector("#user-name").value = user.name;
+  document.querySelector("#user-email").value = user.email;
+  document.querySelector("#user-form-heading").textContent = "Edit person";
+  document.querySelector("#user-submit-label").textContent = "Save changes";
+  document.querySelector("#cancel-user-edit").classList.remove("hidden");
+  document.querySelector("#user-form-feedback").textContent = "";
+  document.querySelector("#user-form").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function resetUserForm() {
+  editingUserId = null;
+  document.querySelector("#user-form").reset();
+  document.querySelector("#user-form-heading").textContent = "Add a person";
+  document.querySelector("#user-submit-label").textContent = "Add person";
+  document.querySelector("#cancel-user-edit").classList.add("hidden");
+  document.querySelectorAll("#user-form .field-error").forEach((element) => { element.textContent = ""; });
+}
+
+async function removeUser(user) {
+  if (!window.confirm(`Delete ${user.name}? Their task assignments will be cleared.`)) return;
+  try {
+    await apiRequest(`/users/${encodeURIComponent(user._id)}`, { method: "DELETE" });
+    users = users.filter((item) => item._id !== user._id);
+    tasks = tasks.map((task) => {
+      const assigneeId = typeof task.assignedTo === "object" && task.assignedTo
+        ? task.assignedTo._id
+        : task.assignedTo;
+      return assigneeId === user._id ? { ...task, assignedTo: null } : task;
+    });
+    renderUsers();
+    renderAssigneeOptions();
+    renderTasks();
+    setStatusMessage("#user-status", "Person deleted and task assignments cleared.", "success");
+  } catch (error) {
+    setStatusMessage("#user-status", `Unable to delete person: ${error.message}`, "error");
+  }
 }
 
 function renderExternalAnalytics(items) {
@@ -325,16 +608,17 @@ app.innerHTML = `
                 <h2 id="tasks-heading" class="text-lg font-semibold">Your tasks</h2>
                 <p id="task-count" class="mt-0.5 text-sm text-slate-500"></p>
               </div>
-              <span class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600">All tasks</span>
+              <button id="refresh-tasks" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-slate-50" type="button">Refresh</button>
             </div>
+            <p id="task-status" class="mb-3 min-h-5 text-sm text-slate-500" role="status" aria-live="polite">Connecting to the API…</p>
             <div id="task-list" class="space-y-3"></div>
           </section>
 
           <section class="h-fit rounded-xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="create-heading">
             <div class="mb-5">
               <div class="mb-3 grid h-9 w-9 place-items-center rounded-lg bg-indigo-50 text-indigo-600">${icon("plus", "h-5 w-5")}</div>
-              <h2 id="create-heading" class="text-lg font-semibold">Create a task</h2>
-              <p class="mt-1 text-sm text-slate-500">Add a task to your workspace.</p>
+              <h2 id="task-form-heading" class="text-lg font-semibold">Create a task</h2>
+              <p id="task-form-description" class="mt-1 text-sm text-slate-500">Add a task to your workspace.</p>
             </div>
             <form id="task-form" novalidate>
               <label class="mb-1.5 block text-sm font-medium" for="title">Task title</label>
@@ -361,9 +645,17 @@ app.innerHTML = `
               </div>
               <p class="field-error mt-1 min-h-4 text-xs text-rose-600" data-error="dueDate"></p>
 
-              <button class="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2" type="submit">
-                ${icon("plus", "h-4 w-4")} Add task
-              </button>
+              <label class="mb-1.5 mt-3 block text-sm font-medium" for="assignedTo">Assign to <span class="font-normal text-slate-400">(optional)</span></label>
+              <select class="form-control" id="assignedTo" name="assignedTo">
+                <option value="">Unassigned</option>
+              </select>
+
+              <div class="mt-4 flex gap-2">
+                <button class="flex flex-1 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2" type="submit">
+                  ${icon("plus", "h-4 w-4")} <span id="task-submit-label">Add task</span>
+                </button>
+                <button id="cancel-task-edit" class="hidden rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50" type="button">Cancel</button>
+              </div>
               <p id="form-success" class="mt-3 min-h-4 text-center text-xs text-emerald-700" role="status"></p>
             </form>
           </section>
@@ -399,13 +691,38 @@ app.innerHTML = `
             </label>
             <p id="settings-status" class="mt-3 text-sm text-slate-500" role="status"></p>
           </div>
+          <section class="mt-6 max-w-2xl rounded-xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="users-heading">
+            <div class="mb-4">
+              <h2 id="users-heading" class="font-semibold">Team directory</h2>
+              <p class="mt-1 text-sm text-slate-500">Manage people and assign them to tasks.</p>
+            </div>
+            <p id="user-status" class="mb-4 min-h-5 text-sm text-slate-500" role="status" aria-live="polite">Connecting to the API…</p>
+            <div id="user-list" class="space-y-2"></div>
+            <p id="user-count" class="mt-3 text-xs text-slate-500"></p>
+            <form id="user-form" class="mt-5 border-t border-slate-100 pt-4" novalidate>
+              <h3 id="user-form-heading" class="mb-3 font-medium">Add a person</h3>
+              <label class="mb-1.5 block text-sm font-medium" for="user-name">Name</label>
+              <input class="form-control mb-1" id="user-name" name="name" maxlength="80" required />
+              <p class="field-error mb-3 min-h-4 text-xs text-rose-600" data-user-error="name"></p>
+              <label class="mb-1.5 block text-sm font-medium" for="user-email">Email</label>
+              <input class="form-control mb-1" id="user-email" name="email" type="email" maxlength="254" required />
+              <p class="field-error mb-3 min-h-4 text-xs text-rose-600" data-user-error="email"></p>
+              <div class="flex gap-2">
+                <button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700" type="submit"><span id="user-submit-label">Add person</span></button>
+                <button id="cancel-user-edit" class="hidden rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50" type="button">Cancel</button>
+              </div>
+              <p id="user-form-feedback" class="mt-3 min-h-4 text-sm" role="status"></p>
+            </form>
+          </section>
         </section>
       </main>
     </div>
   </div>`;
 
 renderTasks();
+renderUsers();
 renderOverview();
+renderAssigneeOptions();
 document.querySelector("#today-date").textContent = new Intl.DateTimeFormat("en", {
   weekday: "long",
   month: "long",
@@ -436,11 +753,14 @@ notificationsSetting.addEventListener("change", () => {
   }
 });
 document.querySelector("#analytics-refresh").addEventListener("click", loadAnalytics);
+document.querySelector("#refresh-tasks").addEventListener("click", loadTasks);
+void loadTasks();
+void loadUsers();
 
 const form = document.querySelector("#task-form");
-form.addEventListener("submit", (event) => {
+form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  document.querySelectorAll(".field-error").forEach((element) => { element.textContent = ""; });
+  document.querySelectorAll("#task-form .field-error").forEach((element) => { element.textContent = ""; });
   document.querySelector("#form-success").textContent = "";
 
   const data = Object.fromEntries(new FormData(form).entries());
@@ -454,9 +774,85 @@ form.addEventListener("submit", (event) => {
     return;
   }
 
-  tasks.unshift({ ...result.data, status: "To do" });
-  renderTasks();
-  renderOverview();
-  form.reset();
-  document.querySelector("#form-success").textContent = "Task added.";
+  const submitButton = form.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+  const payload = {
+    ...result.data,
+    dueDate: result.data.dueDate || null,
+    assignedTo: result.data.assignedTo || null,
+  };
+  try {
+    if (editingTaskId) {
+      await updateTask(editingTaskId, payload);
+      setStatusMessage("#form-success", "Task updated.", "success");
+      setStatusMessage("#task-status", "Task updated.", "success");
+    } else {
+      const savedTask = taskResponseSchema.safeParse(await apiRequest("/tasks", {
+        method: "POST",
+        body: payload,
+      }));
+      if (!savedTask.success) throw new Error("The API returned a created task in an unexpected format.");
+      tasks.unshift(savedTask.data);
+      tasksLoaded = true;
+      renderTasks();
+      renderOverview();
+      setStatusMessage("#form-success", "Task added.", "success");
+      setStatusMessage("#task-status", "Task created.", "success");
+    }
+    resetTaskForm();
+  } catch (error) {
+    setStatusMessage("#form-success", `Unable to save task: ${error.message}`, "error");
+  } finally {
+    submitButton.disabled = false;
+  }
 });
+document.querySelector("#cancel-task-edit").addEventListener("click", resetTaskForm);
+
+const userForm = document.querySelector("#user-form");
+userForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  document.querySelectorAll("#user-form .field-error").forEach((element) => { element.textContent = ""; });
+  document.querySelector("#user-form-feedback").textContent = "";
+
+  const result = userSchema.safeParse(Object.fromEntries(new FormData(userForm).entries()));
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      const errorElement = document.querySelector(`[data-user-error="${issue.path[0]}"]`);
+      if (errorElement && !errorElement.textContent) errorElement.textContent = issue.message;
+    }
+    return;
+  }
+
+  const submitButton = userForm.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+  const wasEditing = Boolean(editingUserId);
+  try {
+    const user = userResponseSchema.safeParse(await apiRequest(
+      wasEditing ? `/users/${encodeURIComponent(editingUserId)}` : "/users",
+      { method: wasEditing ? "PATCH" : "POST", body: result.data },
+    ));
+    if (!user.success) throw new Error("The API returned a user in an unexpected format.");
+    if (editingUserId) {
+      users = users.map((item) => item._id === user.data._id ? user.data : item);
+      tasks = tasks.map((task) => {
+        if (typeof task.assignedTo === "object" && task.assignedTo?._id === user.data._id) {
+          return { ...task, assignedTo: user.data };
+        }
+        return task;
+      });
+    } else {
+      users.unshift(user.data);
+    }
+    renderUsers();
+    renderAssigneeOptions();
+    renderTasks();
+    resetUserForm();
+    setStatusMessage("#user-form-feedback", wasEditing ? "Person updated." : "Person added.", "success");
+    setStatusMessage("#user-status", wasEditing ? "Person updated." : "Person added.", "success");
+  } catch (error) {
+    setStatusMessage("#user-form-feedback", `Unable to save person: ${error.message}`, "error");
+  } finally {
+    submitButton.disabled = false;
+  }
+});
+document.querySelector("#cancel-user-edit").addEventListener("click", resetUserForm);

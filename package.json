@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:api": "npm --prefix pulseworks-backend run dev",
     "build": "vite build",
     "preview": "vite preview"
   },

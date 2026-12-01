@@ -1,9 +1,43 @@
 import { Router } from "express";
+import { v2 as cloudinary } from "cloudinary";
+import { fileTypeFromBuffer } from "file-type";
 import mongoose from "mongoose";
+import multer from "multer";
 import Task from "../models/Task.js";
 
 const router = Router();
 const taskFields = ["title", "description", "priority", "dueDate", "status", "assignedTo"];
+const maxAttachmentSize = 5 * 1024 * 1024;
+const uploadAttachment = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: maxAttachmentSize, files: 1, fields: 0, parts: 1 },
+  fileFilter(req, file, callback) {
+    if (!file.mimetype.startsWith("image/")) {
+      return callback(Object.assign(new Error("Only image attachments are allowed."), { status: 400 }));
+    }
+    callback(null, true);
+  },
+});
+
+function uploadToCloudinary(file) {
+  cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+    secure: true,
+  });
+
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      { folder: "pulseworks/tasks", resource_type: "image", secure: true },
+      (error, result) => {
+        if (error) return reject(error);
+        resolve(result);
+      },
+    );
+    stream.end(file.buffer);
+  });
+}
 
 function getTaskInput(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -99,5 +133,54 @@ router.route("/:id")
       next(error);
     }
   });
+
+router.post("/:id/attachments", validateId, uploadAttachment.single("attachment"), async (req, res, next) => {
+  try {
+    const task = await Task.findById(req.params.id);
+    if (!task) return next(Object.assign(new Error("Task not found."), { status: 404 }));
+    if (!req.file) {
+      return next(Object.assign(new Error("Choose an image attachment to upload."), { status: 400 }));
+    }
+
+    const detectedType = await fileTypeFromBuffer(req.file.buffer);
+    if (!detectedType?.mime.startsWith("image/")) {
+      return next(Object.assign(new Error("The uploaded file is not a supported image."), { status: 400 }));
+    }
+
+    const cloudinaryConfigured = process.env.CLOUDINARY_CLOUD_NAME
+      && process.env.CLOUDINARY_API_KEY
+      && process.env.CLOUDINARY_API_SECRET;
+    if (!cloudinaryConfigured) {
+      return next(Object.assign(new Error("Image uploads are not configured."), { status: 503 }));
+    }
+
+    const uploaded = await uploadToCloudinary(req.file);
+    if (!uploaded?.secure_url?.startsWith("https://") || !uploaded.public_id) {
+      return next(Object.assign(new Error("Image storage returned an invalid secure URL."), { status: 502 }));
+    }
+
+    task.attachments.push({
+      url: uploaded.secure_url,
+      publicId: uploaded.public_id,
+      originalName: req.file.originalname,
+      contentType: detectedType.mime,
+      size: req.file.size,
+    });
+    try {
+      await task.save();
+    } catch (error) {
+      try {
+        await cloudinary.uploader.destroy(uploaded.public_id, { resource_type: "image" });
+      } catch (cleanupError) {
+        console.error("Failed to remove an unlinked Cloudinary image:", cleanupError);
+      }
+      throw error;
+    }
+    await task.populate("assignedTo", "name email");
+    res.status(201).json(task);
+  } catch (error) {
+    next(error);
+  }
+});
 
 export default router;

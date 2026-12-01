@@ -34,6 +34,23 @@ const taskSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    attachments: {
+      type: [{
+        url: {
+          type: String,
+          required: true,
+          validate: {
+            validator: (value) => value.startsWith("https://"),
+            message: "Attachment URLs must use HTTPS.",
+          },
+        },
+        publicId: { type: String, required: true },
+        originalName: { type: String, required: true },
+        contentType: { type: String, required: true },
+        size: { type: Number, required: true, min: 1, max: 5 * 1024 * 1024 },
+      }],
+      default: [],
+    },
   },
   { timestamps: true, strict: "throw" },
 );

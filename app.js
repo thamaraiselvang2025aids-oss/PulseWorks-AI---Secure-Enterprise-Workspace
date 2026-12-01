@@ -36,6 +36,13 @@ const taskResponseSchema = z.object({
     z.object({ _id: z.string(), name: z.string(), email: z.string() }),
     z.null(),
   ]),
+  attachments: z.array(z.object({
+    _id: z.string(),
+    url: z.string().url().refine((value) => value.startsWith("https://")),
+    originalName: z.string(),
+    contentType: z.string(),
+    size: z.number().int().positive(),
+  })),
 });
 const userResponseSchema = z.object({ _id: z.string(), name: z.string(), email: z.string() });
 
@@ -59,11 +66,12 @@ let analyticsLoaded = false;
 
 async function apiRequest(path, { method = "GET", body } = {}) {
   const headers = { Accept: "application/json" };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const isFormData = body instanceof FormData;
+  if (body !== undefined && !isFormData) headers["Content-Type"] = "application/json";
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
   });
   const text = await response.text();
   let payload = null;
@@ -78,6 +86,20 @@ async function apiRequest(path, { method = "GET", body } = {}) {
     throw new Error(payload?.error?.message || `The API request failed with HTTP ${response.status}.`);
   }
   return payload;
+}
+
+async function uploadTaskAttachments(taskId, files) {
+  for (const file of files) {
+    const formData = new FormData();
+    formData.append("attachment", file);
+    const result = taskResponseSchema.safeParse(await apiRequest(
+      `/tasks/${encodeURIComponent(taskId)}/attachments`,
+      { method: "POST", body: formData },
+    ));
+    if (!result.success) throw new Error("The API returned an uploaded task in an unexpected format.");
+    tasks = tasks.map((task) => task._id === taskId ? result.data : task);
+    renderTasks();
+  }
 }
 
 function setStatusMessage(selector, message, tone = "neutral") {
@@ -159,6 +181,18 @@ function taskCard(task) {
   description.className = "mt-1 text-sm leading-6 text-slate-500";
   description.textContent = task.description || "No description added.";
 
+  const attachments = document.createElement("div");
+  attachments.className = "mt-3 flex flex-wrap gap-2";
+  for (const attachment of task.attachments) {
+    const link = document.createElement("a");
+    link.className = "rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-50";
+    link.href = attachment.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = attachment.originalName;
+    attachments.append(link);
+  }
+
   const metadata = document.createElement("div");
   metadata.className = "mt-4 flex flex-wrap items-center gap-2";
   const priority = document.createElement("span");
@@ -223,7 +257,9 @@ function taskCard(task) {
   deleteButton.textContent = "Delete";
   deleteButton.addEventListener("click", () => removeTask(task));
   actions.append(statusSelect, editButton, deleteButton);
-  card.append(title, description, metadata, actions);
+  card.append(title, description);
+  if (task.attachments.length) card.append(attachments);
+  card.append(metadata, actions);
   return card;
 }
 
@@ -315,6 +351,7 @@ async function removeTask(task) {
 
 function beginTaskEdit(task) {
   editingTaskId = task._id;
+  document.querySelector("#attachments").value = "";
   document.querySelector("#title").value = task.title;
   document.querySelector("#description").value = task.description;
   document.querySelector("#priority").value = task.priority;
@@ -650,6 +687,10 @@ app.innerHTML = `
                 <option value="">Unassigned</option>
               </select>
 
+              <label class="mb-1.5 mt-3 block text-sm font-medium" for="attachments">Image attachments <span class="font-normal text-slate-400">(up to 5 MB each)</span></label>
+              <input class="form-control" id="attachments" name="attachments" type="file" accept="image/*" multiple />
+              <p class="field-error mt-1 min-h-4 text-xs text-rose-600" data-error="attachments"></p>
+
               <div class="mt-4 flex gap-2">
                 <button class="flex flex-1 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2" type="submit">
                   ${icon("plus", "h-4 w-4")} <span id="task-submit-label">Add task</span>
@@ -763,7 +804,19 @@ form.addEventListener("submit", async (event) => {
   document.querySelectorAll("#task-form .field-error").forEach((element) => { element.textContent = ""; });
   document.querySelector("#form-success").textContent = "";
 
-  const data = Object.fromEntries(new FormData(form).entries());
+  const selectedFiles = Array.from(document.querySelector("#attachments").files);
+  const invalidFile = selectedFiles.find((file) => !file.type.startsWith("image/") || file.size > 5 * 1024 * 1024);
+  if (invalidFile) {
+    const errorElement = document.querySelector('[data-error="attachments"]');
+    errorElement.textContent = invalidFile.size > 5 * 1024 * 1024
+      ? "Each image must be 5 MB or smaller."
+      : "Choose image files only.";
+    return;
+  }
+
+  const data = Object.fromEntries(
+    [...new FormData(form).entries()].filter(([name]) => name !== "attachments"),
+  );
   const result = taskSchema.safeParse(data);
   if (!result.success) {
     for (const issue of result.error.issues) {
@@ -781,27 +834,38 @@ form.addEventListener("submit", async (event) => {
     dueDate: result.data.dueDate || null,
     assignedTo: result.data.assignedTo || null,
   };
+  const wasEditing = Boolean(editingTaskId);
+  let savedTask;
   try {
     if (editingTaskId) {
-      await updateTask(editingTaskId, payload);
-      setStatusMessage("#form-success", "Task updated.", "success");
-      setStatusMessage("#task-status", "Task updated.", "success");
+      savedTask = await updateTask(editingTaskId, payload);
     } else {
-      const savedTask = taskResponseSchema.safeParse(await apiRequest("/tasks", {
+      const result = taskResponseSchema.safeParse(await apiRequest("/tasks", {
         method: "POST",
         body: payload,
       }));
-      if (!savedTask.success) throw new Error("The API returned a created task in an unexpected format.");
-      tasks.unshift(savedTask.data);
+      if (!result.success) throw new Error("The API returned a created task in an unexpected format.");
+      savedTask = result.data;
+      tasks.unshift(savedTask);
       tasksLoaded = true;
       renderTasks();
       renderOverview();
-      setStatusMessage("#form-success", "Task added.", "success");
-      setStatusMessage("#task-status", "Task created.", "success");
     }
-    resetTaskForm();
   } catch (error) {
     setStatusMessage("#form-success", `Unable to save task: ${error.message}`, "error");
+    submitButton.disabled = false;
+    return;
+  }
+
+  resetTaskForm();
+  try {
+    await uploadTaskAttachments(savedTask._id, selectedFiles);
+    const action = wasEditing ? "updated" : "added";
+    setStatusMessage("#form-success", `Task ${action}.`, "success");
+    setStatusMessage("#task-status", `Task ${action}.`, "success");
+  } catch (error) {
+    setStatusMessage("#form-success", `Task saved, but an attachment could not be uploaded: ${error.message}`, "error");
+    setStatusMessage("#task-status", "Task saved, but an attachment upload failed.", "error");
   } finally {
     submitButton.disabled = false;
   }

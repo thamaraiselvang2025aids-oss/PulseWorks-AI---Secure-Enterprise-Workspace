@@ -20,6 +20,12 @@ export function errorHandler(error, req, res, next) {
   } else if (error.type === "entity.too.large") {
     status = 413;
     message = "Request body is too large.";
+  } else if (error.code === "LIMIT_FILE_SIZE") {
+    status = 413;
+    message = "Image attachments must be 5 MB or smaller.";
+  } else if (["LIMIT_FILE_COUNT", "LIMIT_UNEXPECTED_FILE", "LIMIT_FIELD_COUNT", "LIMIT_PART_COUNT"].includes(error.code)) {
+    status = 400;
+    message = "Upload one image attachment at a time.";
   } else if (error.name === "ValidationError" || error.name === "CastError") {
     status = 400;
     message = error.message;

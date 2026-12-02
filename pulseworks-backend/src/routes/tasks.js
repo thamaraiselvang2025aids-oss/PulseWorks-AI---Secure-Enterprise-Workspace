@@ -4,8 +4,10 @@ import { fileTypeFromBuffer } from "file-type";
 import mongoose from "mongoose";
 import multer from "multer";
 import Task from "../models/Task.js";
+import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
+router.use(requireAuth);
 const taskFields = ["title", "description", "priority", "dueDate", "status", "assignedTo"];
 const maxAttachmentSize = 5 * 1024 * 1024;
 const uploadAttachment = multer({

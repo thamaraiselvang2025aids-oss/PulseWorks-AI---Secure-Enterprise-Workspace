@@ -18,8 +18,29 @@ const userSchema = new mongoose.Schema(
       unique: true,
       match: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
     },
+    passwordHash: {
+      type: String,
+      required: true,
+      select: false,
+    },
+    role: {
+      type: String,
+      enum: ["Admin", "Member"],
+      default: "Member",
+      required: true,
+    },
   },
-  { timestamps: true, strict: "throw" },
+  {
+    timestamps: true,
+    strict: "throw",
+    toJSON: {
+      transform(document, result) {
+        delete result.passwordHash;
+        delete result.__v;
+        return result;
+      },
+    },
+  },
 );
 
 export default mongoose.model("User", userSchema);

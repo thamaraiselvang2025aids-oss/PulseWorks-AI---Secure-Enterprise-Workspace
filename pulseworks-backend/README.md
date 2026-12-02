@@ -4,24 +4,36 @@ Express API for the PulseWorks task dashboard. Requires Node.js 20+ and MongoDB.
 
 ## Run locally
 
-1. Copy this directory's `.env.example` to `.env` and set `MONGODB_URI`, `PORT`, the frontend origin(s) in `CORS_ORIGINS` (comma-separated), and the three Cloudinary credentials for task image uploads.
+1. Copy this directory's `.env.example` to `.env` and set `MONGODB_URI`, `PORT`, a cryptographically random `JWT_SECRET` of at least 32 characters, the frontend origin(s) in `CORS_ORIGINS` (comma-separated), and the three Cloudinary credentials for task image uploads.
 2. From this directory, run `npm install` once.
 3. In separate terminals at the repository root, run `npm run dev:api` and `npm run dev`.
 4. The dashboard uses `VITE_API_BASE_URL` from the root `.env` (defaults to `http://localhost:3000/api`); `GET /api/health` returns a liveness response.
 
-Helmet sets the security response headers. CORS accepts only configured origins (requests without an `Origin` header are allowed for non-browser clients). JSON request bodies are limited to 10 KB. Routes accept only documented fields, and Mongoose schemas enforce validation and strict field handling.
+Helmet sets security response headers. CORS accepts only configured origins and supports credentialed requests (requests without an `Origin` header are allowed for non-browser clients). JSON request bodies are limited to 10 KB. Routes accept only documented fields, and Mongoose schemas enforce validation and strict field handling. Authentication uses a 24-hour HttpOnly JWT cookie; production cookies use the Secure flag. Passwords are stored as bcrypt hashes and never returned by the API.
+
+Public registration always creates a `Member`; the submitted role is ignored. To provision the first administrator, register that account and promote it through a trusted MongoDB shell:
+
+```javascript
+db.users.updateOne({ email: "admin@example.com" }, { $set: { role: "Admin" } })
+```
+
+Admins can also assign roles through the team directory. Members can use the task workspace but cannot access or manage the user directory.
 
 ## Routes
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| POST | `/api/auth/register` | Register a Member (`name`, `email`, `password`; minimum 10 characters) |
+| POST | `/api/auth/login` | Sign in and issue an HttpOnly JWT cookie |
+| GET | `/api/auth/me` | Return the current authenticated account |
+| POST | `/api/auth/logout` | Clear the auth cookie |
 | GET, POST | `/api/tasks` | List tasks / create a task |
 | GET, PATCH, DELETE | `/api/tasks/:id` | Read / update / remove a task |
 | POST | `/api/tasks/:id/attachments` | Upload one image attachment (`attachment` multipart field; max 5 MB) |
-| GET, POST | `/api/users` | List users / create a user |
-| GET, PATCH, DELETE | `/api/users/:id` | Read / update / remove a user |
+| GET, POST | `/api/users` | (Admin) List users / create an account (`name`, `email`, `password`, optional `role`) |
+| GET, PATCH, DELETE | `/api/users/:id` | (Admin) Read / update role or profile / remove a user |
 
-Task fields: `title`, `description`, `priority` (`Low`, `Medium`, `High`), `dueDate` (valid `YYYY-MM-DD` or `null`), `status` (`To do`, `In progress`, `Done`), and optional `assignedTo` (User ID or `null`). User fields: `name` and unique `email`. The dashboard supports task create/read/update/delete and user directory create/read/update/delete, including task assignment. Unknown input fields are discarded; IDs and field values are validated before persistence. Deleting a user clears their task assignments.
+Task fields: `title`, `description`, `priority` (`Low`, `Medium`, `High`), `dueDate` (valid `YYYY-MM-DD` or `null`), `status` (`To do`, `In progress`, `Done`), and optional `assignedTo` (User ID or `null`). User profile fields are `name`, unique `email`, and `role` (`Admin` or `Member`). The dashboard supports authenticated task create/read/update/delete and Admin-only user directory create/read/update/delete, including role assignment and task assignment. Unknown input fields are discarded; IDs and field values are validated before persistence. Deleting a user clears their task assignments.
 
 Task attachments are validated as images, limited to 5 MB each, uploaded to Cloudinary over HTTPS, and saved on the task as secure Cloudinary URLs with their metadata. Uploads require `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`.
 

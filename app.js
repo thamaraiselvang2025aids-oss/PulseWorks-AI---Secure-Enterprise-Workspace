@@ -21,6 +21,8 @@ const userSchema = z
   .object({
     name: z.string().trim().min(1, "Enter a name.").max(80, "Keep the name under 80 characters."),
     email: z.string().trim().email("Enter a valid email address.").max(254, "Keep the email under 254 characters."),
+    role: z.enum(["Admin", "Member"]),
+    password: z.string().optional(),
   })
   .strict();
 
@@ -44,7 +46,13 @@ const taskResponseSchema = z.object({
     size: z.number().int().positive(),
   })),
 });
-const userResponseSchema = z.object({ _id: z.string(), name: z.string(), email: z.string() });
+const userResponseSchema = z.object({
+  _id: z.string(),
+  name: z.string(),
+  email: z.string(),
+  role: z.enum(["Admin", "Member"]),
+});
+const authUserSchema = userResponseSchema;
 
 const externalTodosSchema = z.array(
   z.object({
@@ -70,6 +78,7 @@ async function apiRequest(path, { method = "GET", body } = {}) {
   if (body !== undefined && !isFormData) headers["Content-Type"] = "application/json";
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method,
+    credentials: "include",
     headers,
     body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
   });
@@ -83,7 +92,9 @@ async function apiRequest(path, { method = "GET", body } = {}) {
     }
   }
   if (!response.ok) {
-    throw new Error(payload?.error?.message || `The API request failed with HTTP ${response.status}.`);
+    const error = new Error(payload?.error?.message || `The API request failed with HTTP ${response.status}.`);
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
@@ -403,7 +414,10 @@ function renderUsers() {
     const email = document.createElement("p");
     email.className = "text-sm text-slate-500";
     email.textContent = user.email;
-    details.append(name, email);
+    const role = document.createElement("p");
+    role.className = "mt-1 text-xs font-medium text-indigo-700";
+    role.textContent = user.role;
+    details.append(name, email, role);
 
     const actions = document.createElement("div");
     actions.className = "flex gap-2";
@@ -441,6 +455,9 @@ function beginUserEdit(user) {
   editingUserId = user._id;
   document.querySelector("#user-name").value = user.name;
   document.querySelector("#user-email").value = user.email;
+  document.querySelector("#user-role").value = user.role;
+  document.querySelector("#user-password").value = "";
+  document.querySelector("#user-password-field").classList.add("hidden");
   document.querySelector("#user-form-heading").textContent = "Edit person";
   document.querySelector("#user-submit-label").textContent = "Save changes";
   document.querySelector("#cancel-user-edit").classList.remove("hidden");
@@ -451,6 +468,7 @@ function beginUserEdit(user) {
 function resetUserForm() {
   editingUserId = null;
   document.querySelector("#user-form").reset();
+  document.querySelector("#user-password-field").classList.remove("hidden");
   document.querySelector("#user-form-heading").textContent = "Add a person";
   document.querySelector("#user-submit-label").textContent = "Add person";
   document.querySelector("#cancel-user-edit").classList.add("hidden");
@@ -584,7 +602,79 @@ function showPage() {
   if (page === "analytics" && !analyticsLoaded) loadAnalytics();
 }
 
+function showAuthView(message = "") {
+  document.querySelector("#workspace-view").classList.add("hidden");
+  const authView = document.querySelector("#auth-view");
+  authView.classList.remove("hidden");
+  authView.classList.add("flex");
+  setStatusMessage("#auth-feedback", message, message ? "error" : "neutral");
+}
+
+async function showWorkspace(user) {
+  document.querySelector("#auth-view").classList.add("hidden");
+  document.querySelector("#auth-view").classList.remove("flex");
+  document.querySelector("#workspace-view").classList.remove("hidden");
+  document.querySelector("#current-user-label").textContent = `${user.name} · ${user.role}`;
+  document.querySelector("#user-avatar").textContent = user.name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
+  document.querySelector("#welcome-heading").textContent = `Welcome, ${user.name}`;
+  document.querySelector("#admin-user-directory").classList.toggle("hidden", user.role !== "Admin");
+  tasks = [];
+  users = [];
+  await loadTasks();
+  if (user.role === "Admin") await loadUsers();
+  else {
+    renderUsers();
+    renderAssigneeOptions();
+  }
+}
+
+async function restoreSession() {
+  try {
+    const result = authUserSchema.safeParse((await apiRequest("/auth/me")).user);
+    if (!result.success) throw new Error("The API returned an account in an unexpected format.");
+    await showWorkspace(result.data);
+  } catch (error) {
+    showAuthView(error.status === 401 ? "" : `Unable to connect to the workspace: ${error.message}`);
+  }
+}
+
 app.innerHTML = `
+  <section id="auth-view" class="hidden min-h-screen items-center justify-center bg-slate-50 p-5">
+    <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">
+      <div class="mb-6 flex items-center gap-3">
+        <span class="grid h-11 w-11 place-items-center rounded-xl bg-indigo-600 text-white">${icon("sparkle", "h-5 w-5")}</span>
+        <div><h1 class="text-xl font-semibold">PulseWorks AI</h1><p class="text-sm text-slate-500">Secure enterprise workspace</p></div>
+      </div>
+      <h2 id="auth-heading" class="text-lg font-semibold">Sign in</h2>
+      <p id="auth-description" class="mt-1 text-sm text-slate-500">Use your account to access your workspace.</p>
+      <form id="auth-form" class="mt-5 space-y-4" novalidate>
+        <div id="auth-name-field" class="hidden">
+          <label class="mb-1.5 block text-sm font-medium" for="auth-name">Name</label>
+          <input class="form-control" id="auth-name" name="name" maxlength="80" autocomplete="name" />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-sm font-medium" for="auth-email">Email</label>
+          <input class="form-control" id="auth-email" name="email" type="email" maxlength="254" autocomplete="email" required />
+        </div>
+        <div>
+          <label class="mb-1.5 block text-sm font-medium" for="auth-password">Password</label>
+          <input class="form-control" id="auth-password" name="password" type="password" minlength="10" maxlength="72" autocomplete="current-password" required />
+          <p id="auth-password-hint" class="mt-1 text-xs text-slate-500"></p>
+        </div>
+        <p id="auth-feedback" class="min-h-5 text-sm" role="status" aria-live="polite"></p>
+        <button id="auth-submit" class="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-60" type="submit">Sign in</button>
+      </form>
+      <p class="mt-5 text-center text-sm text-slate-500">
+        <span id="auth-switch-prompt">New to PulseWorks?</span>
+        <button id="auth-switch" class="font-medium text-indigo-700 hover:text-indigo-800" type="button">Create an account</button>
+      </p>
+    </div>
+  </section>
+  <div id="workspace-view" class="hidden">
   <div class="min-h-screen">
     ${renderBanner()}
     <header class="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-5 md:px-8">
@@ -593,9 +683,10 @@ app.innerHTML = `
         <span>PulseWorks <span class="text-indigo-600">AI</span></span>
       </a>
       <div class="flex items-center gap-3">
-        <span class="hidden text-sm text-slate-500 sm:block">Workspace</span>
+        <span id="current-user-label" class="hidden text-sm text-slate-500 sm:block"></span>
+        <button id="logout-button" class="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50" type="button">Sign out</button>
         <button class="grid h-9 w-9 place-items-center rounded-full text-slate-500 hover:bg-slate-100" type="button" aria-label="Notifications">${icon("bell")}</button>
-        <div class="grid h-9 w-9 place-items-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700" aria-label="User avatar">PW</div>
+        <div id="user-avatar" class="grid h-9 w-9 place-items-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700" aria-label="User avatar">PW</div>
       </div>
     </header>
 
@@ -622,7 +713,7 @@ app.innerHTML = `
         <section data-page="overview">
         <div class="mb-6">
           <p id="today-date" class="text-sm text-slate-500"></p>
-          <h1 class="mt-1 text-2xl font-semibold tracking-tight">Good morning</h1>
+          <h1 id="welcome-heading" class="mt-1 text-2xl font-semibold tracking-tight">Welcome</h1>
           <p class="mt-1 text-sm text-slate-500">Here’s what’s happening in your workspace.</p>
         </div>
         <div id="overview-summary" class="grid gap-4 sm:grid-cols-3"></div>
@@ -732,7 +823,7 @@ app.innerHTML = `
             </label>
             <p id="settings-status" class="mt-3 text-sm text-slate-500" role="status"></p>
           </div>
-          <section class="mt-6 max-w-2xl rounded-xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="users-heading">
+          <section id="admin-user-directory" class="mt-6 max-w-2xl rounded-xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="users-heading">
             <div class="mb-4">
               <h2 id="users-heading" class="font-semibold">Team directory</h2>
               <p class="mt-1 text-sm text-slate-500">Manage people and assign them to tasks.</p>
@@ -748,6 +839,16 @@ app.innerHTML = `
               <label class="mb-1.5 block text-sm font-medium" for="user-email">Email</label>
               <input class="form-control mb-1" id="user-email" name="email" type="email" maxlength="254" required />
               <p class="field-error mb-3 min-h-4 text-xs text-rose-600" data-user-error="email"></p>
+              <label class="mb-1.5 block text-sm font-medium" for="user-role">Role</label>
+              <select class="form-control mb-3" id="user-role" name="role">
+                <option value="Member">Member</option>
+                <option value="Admin">Admin</option>
+              </select>
+              <div id="user-password-field">
+                <label class="mb-1.5 block text-sm font-medium" for="user-password">Temporary password</label>
+                <input class="form-control mb-1" id="user-password" name="password" type="password" minlength="10" maxlength="72" autocomplete="new-password" />
+                <p class="field-error mb-3 min-h-4 text-xs text-rose-600" data-user-error="password"></p>
+              </div>
               <div class="flex gap-2">
                 <button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700" type="submit"><span id="user-submit-label">Add person</span></button>
                 <button id="cancel-user-edit" class="hidden rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50" type="button">Cancel</button>
@@ -758,6 +859,7 @@ app.innerHTML = `
         </section>
       </main>
     </div>
+  </div>
   </div>`;
 
 renderTasks();
@@ -795,8 +897,70 @@ notificationsSetting.addEventListener("change", () => {
 });
 document.querySelector("#analytics-refresh").addEventListener("click", loadAnalytics);
 document.querySelector("#refresh-tasks").addEventListener("click", loadTasks);
-void loadTasks();
-void loadUsers();
+let registering = false;
+const authForm = document.querySelector("#auth-form");
+const authNameField = document.querySelector("#auth-name-field");
+const authPassword = document.querySelector("#auth-password");
+
+document.querySelector("#auth-switch").addEventListener("click", () => {
+  registering = !registering;
+  document.querySelector("#auth-heading").textContent = registering ? "Create your account" : "Sign in";
+  document.querySelector("#auth-description").textContent = registering
+    ? "Register as a Member to get started."
+    : "Use your account to access your workspace.";
+  document.querySelector("#auth-submit").textContent = registering ? "Create account" : "Sign in";
+  document.querySelector("#auth-switch-prompt").textContent = registering ? "Already have an account?" : "New to PulseWorks?";
+  document.querySelector("#auth-switch").textContent = registering ? "Sign in" : "Create an account";
+  authNameField.classList.toggle("hidden", !registering);
+  authPassword.autocomplete = registering ? "new-password" : "current-password";
+  document.querySelector("#auth-password-hint").textContent = registering
+    ? "Use at least 10 characters (maximum 72 bytes)."
+    : "";
+  authForm.reset();
+  setStatusMessage("#auth-feedback", "");
+});
+
+authForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submitButton = document.querySelector("#auth-submit");
+  const feedback = document.querySelector("#auth-feedback");
+  feedback.textContent = "";
+  submitButton.disabled = true;
+  const formData = new FormData(authForm);
+  const body = Object.fromEntries(formData.entries());
+  try {
+    const result = await apiRequest(`/auth/${registering ? "register" : "login"}`, {
+      method: "POST",
+      body,
+    });
+    const user = authUserSchema.safeParse(result?.user);
+    if (!user.success) throw new Error("The API returned an account in an unexpected format.");
+    await showWorkspace(user.data);
+  } catch (error) {
+    setStatusMessage("#auth-feedback", error.message, "error");
+  } finally {
+    submitButton.disabled = false;
+  }
+});
+
+document.querySelector("#logout-button").addEventListener("click", async () => {
+  const button = document.querySelector("#logout-button");
+  button.disabled = true;
+  try {
+    await apiRequest("/auth/logout", { method: "POST" });
+    tasks = [];
+    users = [];
+    renderTasks();
+    renderUsers();
+    showAuthView();
+  } catch (error) {
+    setStatusMessage("#task-status", `Unable to sign out: ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+void restoreSession();
 
 const form = document.querySelector("#task-form");
 form.addEventListener("submit", async (event) => {
@@ -887,13 +1051,26 @@ userForm.addEventListener("submit", async (event) => {
     return;
   }
 
+  const wasEditing = Boolean(editingUserId);
+  if (!wasEditing && (typeof result.data.password !== "string"
+      || result.data.password.length < 10
+      || new TextEncoder().encode(result.data.password).length > 72)) {
+    document.querySelector('[data-user-error="password"]').textContent =
+      "Password must be at least 10 characters and no more than 72 bytes.";
+    return;
+  }
+
   const submitButton = userForm.querySelector('button[type="submit"]');
   submitButton.disabled = true;
-  const wasEditing = Boolean(editingUserId);
   try {
     const user = userResponseSchema.safeParse(await apiRequest(
       wasEditing ? `/users/${encodeURIComponent(editingUserId)}` : "/users",
-      { method: wasEditing ? "PATCH" : "POST", body: result.data },
+      {
+        method: wasEditing ? "PATCH" : "POST",
+        body: wasEditing
+          ? { name: result.data.name, email: result.data.email, role: result.data.role }
+          : result.data,
+      },
     ));
     if (!user.success) throw new Error("The API returned a user in an unexpected format.");
     if (editingUserId) {

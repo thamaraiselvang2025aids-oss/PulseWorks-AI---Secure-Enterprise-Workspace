@@ -1,10 +1,13 @@
 import { Router } from "express";
 import mongoose from "mongoose";
+import bcrypt from "bcryptjs";
 import Task from "../models/Task.js";
 import User from "../models/User.js";
+import { requireAuth, requireRole } from "../middleware/auth.js";
 
 const router = Router();
-const userFields = ["name", "email"];
+router.use(requireAuth, requireRole("Admin"));
+const userFields = ["name", "email", "role"];
 
 function getUserInput(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -42,7 +45,20 @@ router.route("/")
   })
   .post(async (req, res, next) => {
     try {
-      res.status(201).json(await User.create(getUserInput(req.body)));
+      const input = getUserInput(req.body);
+      if (typeof req.body.password !== "string"
+          || req.body.password.length < 10
+          || Buffer.byteLength(req.body.password, "utf8") > 72) {
+        return next(Object.assign(
+          new Error("Password must be at least 10 characters and no more than 72 bytes."),
+          { status: 400 },
+        ));
+      }
+      const user = await User.create({
+        ...input,
+        passwordHash: await bcrypt.hash(req.body.password, 12),
+      });
+      res.status(201).json(user);
     } catch (error) {
       next(error);
     }

@@ -7,7 +7,7 @@ Express API for the PulseWorks task dashboard. Requires Node.js 20+ and MongoDB.
 1. Copy this directory's `.env.example` to `.env` and set `MONGODB_URI`, `PORT`, a cryptographically random `JWT_SECRET` of at least 32 characters, the frontend origin(s) in `CORS_ORIGINS` (comma-separated), and the three Cloudinary credentials for task image uploads.
 2. From this directory, run `npm install` once.
 3. In separate terminals at the repository root, run `npm run dev:api` and `npm run dev`.
-4. The dashboard uses `VITE_API_BASE_URL` from the root `.env` (defaults to `http://localhost:3000/api`); `GET /api/health` returns a liveness response.
+4. The dashboard uses `VITE_API_BASE_URL` from `frontend/.env` (defaults to `http://localhost:3000/api`) and optionally `VITE_ANALYTICS_ENDPOINT` for the public Analytics data source; `GET /api/health` returns a liveness response.
 
 Helmet sets security response headers. CORS accepts only configured origins and supports credentialed requests (requests without an `Origin` header are allowed for non-browser clients). JSON request bodies are limited to 10 KB. Routes accept only documented fields, and Mongoose schemas enforce validation and strict field handling. Authentication uses a 24-hour HttpOnly JWT cookie; production cookies use the Secure flag. Passwords are stored as bcrypt hashes and never returned by the API.
 

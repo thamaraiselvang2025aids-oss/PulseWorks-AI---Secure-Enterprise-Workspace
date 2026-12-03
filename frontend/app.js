@@ -69,7 +69,17 @@ let tasksLoaded = false;
 let editingTaskId = null;
 let editingUserId = null;
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "http://localhost:3000/api").replace(/\/+$/, "");
-const analyticsEndpoint = "https://jsonplaceholder.typicode.com/todos?_limit=20";
+const configuredAnalyticsEndpoint = import.meta.env.VITE_ANALYTICS_ENDPOINT
+  || "https://jsonplaceholder.typicode.com/todos?_limit=20";
+let analyticsEndpoint = "https://jsonplaceholder.typicode.com/todos?_limit=20";
+try {
+  const endpointUrl = new URL(configuredAnalyticsEndpoint);
+  if (endpointUrl.protocol === "https:") {
+    analyticsEndpoint = endpointUrl.toString();
+  }
+} catch {
+  // Keep the safe default endpoint when an invalid URL is configured.
+}
 let analyticsLoaded = false;
 
 async function apiRequest(path, { method = "GET", body } = {}) {
@@ -531,11 +541,14 @@ function renderExternalAnalytics(items) {
 async function loadAnalytics() {
   const status = document.querySelector("#analytics-status");
   const refresh = document.querySelector("#analytics-refresh");
-  if (!status || !refresh) return;
+  const results = document.querySelector("#analytics-results");
+  if (!status || !refresh || !results) return;
 
   status.textContent = "Loading sample analytics…";
   status.className = "mt-3 text-sm text-slate-500";
   refresh.disabled = true;
+  refresh.setAttribute("aria-busy", "true");
+  results.setAttribute("aria-busy", "true");
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 8000);
   try {
@@ -578,6 +591,8 @@ async function loadAnalytics() {
   } finally {
     window.clearTimeout(timeout);
     refresh.disabled = false;
+    refresh.removeAttribute("aria-busy");
+    results.removeAttribute("aria-busy");
   }
 }
 
@@ -586,6 +601,16 @@ function showPage() {
   const page = ["overview", "tasks", "analytics", "settings"].includes(requestedPage)
     ? requestedPage
     : "overview";
+  if (requestedPage !== page) {
+    window.history.replaceState(null, "", "#overview");
+  }
+  const pageTitles = {
+    overview: "Overview",
+    tasks: "Tasks",
+    analytics: "Analytics",
+    settings: "Settings",
+  };
+  document.title = `${pageTitles[page]} — PulseWorks AI`;
 
   document.querySelectorAll("[data-page]").forEach((section) => {
     section.classList.toggle("hidden", section.dataset.page !== page);

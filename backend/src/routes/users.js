@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import Task from "../models/Task.js";
 import User from "../models/User.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+import { recordActivity } from "../realtime.js";
 
 const router = Router();
 router.use(requireAuth, requireRole("Admin"));
@@ -58,6 +59,7 @@ router.route("/")
         ...input,
         passwordHash: await bcrypt.hash(req.body.password, 12),
       });
+      await recordActivity(req.user, "added a teammate", user.name);
       res.status(201).json(user);
     } catch (error) {
       next(error);
@@ -81,6 +83,7 @@ router.route("/:id")
         runValidators: true,
       });
       if (!user) return next(Object.assign(new Error("User not found."), { status: 404 }));
+      await recordActivity(req.user, "updated teammate", user.name);
       res.json(user);
     } catch (error) {
       next(error);
@@ -91,6 +94,7 @@ router.route("/:id")
       const user = await User.findByIdAndDelete(req.params.id);
       if (!user) return next(Object.assign(new Error("User not found."), { status: 404 }));
       await Task.updateMany({ assignedTo: user._id }, { $set: { assignedTo: null } });
+      await recordActivity(req.user, "removed teammate", user.name);
       res.status(204).end();
     } catch (error) {
       next(error);

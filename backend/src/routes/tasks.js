@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import multer from "multer";
 import Task from "../models/Task.js";
 import { requireAuth } from "../middleware/auth.js";
+import { recordActivity } from "../realtime.js";
 
 const router = Router();
 router.use(requireAuth);
@@ -98,6 +99,7 @@ router.route("/")
   .post(async (req, res, next) => {
     try {
       const task = await Task.create(getTaskInput(req.body));
+      await recordActivity(req.user, "created task", task.title);
       res.status(201).json(task);
     } catch (error) {
       next(error);
@@ -121,6 +123,7 @@ router.route("/:id")
         runValidators: true,
       }).populate("assignedTo", "name email");
       if (!task) return next(Object.assign(new Error("Task not found."), { status: 404 }));
+      await recordActivity(req.user, "updated task", task.title);
       res.json(task);
     } catch (error) {
       next(error);
@@ -130,6 +133,7 @@ router.route("/:id")
     try {
       const task = await Task.findByIdAndDelete(req.params.id);
       if (!task) return next(Object.assign(new Error("Task not found."), { status: 404 }));
+      await recordActivity(req.user, "deleted task", task.title);
       res.status(204).end();
     } catch (error) {
       next(error);
@@ -179,6 +183,7 @@ router.post("/:id/attachments", validateId, uploadAttachment.single("attachment"
       throw error;
     }
     await task.populate("assignedTo", "name email");
+    await recordActivity(req.user, "added an attachment to", task.title);
     res.status(201).json(task);
   } catch (error) {
     next(error);

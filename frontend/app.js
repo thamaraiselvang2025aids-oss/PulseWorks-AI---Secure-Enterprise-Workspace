@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { io as createSocket } from "socket.io-client";
 import "./style.css";
 
 const taskSchema = z
@@ -53,6 +54,20 @@ const userResponseSchema = z.object({
   role: z.enum(["Admin", "Member"]),
 });
 const authUserSchema = userResponseSchema;
+const activityResponseSchema = z.object({
+  _id: z.string(),
+  actorName: z.string(),
+  action: z.string(),
+  target: z.string(),
+  createdAt: z.string(),
+});
+const chatMessageResponseSchema = z.object({
+  _id: z.string(),
+  author: z.string(),
+  authorName: z.string(),
+  text: z.string().min(1).max(1000),
+  createdAt: z.string(),
+});
 
 const externalTodosSchema = z.array(
   z.object({
@@ -68,6 +83,12 @@ let users = [];
 let tasksLoaded = false;
 let editingTaskId = null;
 let editingUserId = null;
+let currentUser = null;
+let realtimeSocket = null;
+let activityItems = [];
+let chatMessages = [];
+let notificationItems = [];
+let unreadNotifications = 0;
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "http://localhost:3000/api").replace(/\/+$/, "");
 const configuredAnalyticsEndpoint = import.meta.env.VITE_ANALYTICS_ENDPOINT
   || "https://jsonplaceholder.typicode.com/todos?_limit=20";
@@ -447,6 +468,185 @@ function renderUsers() {
   }
 }
 
+function formatRelativeTime(value) {
+  const timestamp = new Date(value).getTime();
+  if (!Number.isFinite(timestamp)) return "just now";
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(new Date(timestamp));
+}
+
+function renderActivity() {
+  const list = document.querySelector("#activity-list");
+  if (!list) return;
+  list.replaceChildren();
+  if (!activityItems.length) {
+    const empty = document.createElement("p");
+    empty.className = "rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500";
+    empty.textContent = "Workspace updates will show up here.";
+    list.append(empty);
+    return;
+  }
+  for (const item of activityItems) {
+    const row = document.createElement("article");
+    row.className = "flex gap-3 border-b border-slate-100 py-4 last:border-0";
+    const avatar = document.createElement("span");
+    avatar.className = "grid h-9 w-9 shrink-0 place-items-center rounded-full bg-indigo-50 text-xs font-semibold text-indigo-700";
+    avatar.textContent = item.actorName.split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() || "").join("");
+    const details = document.createElement("div");
+    details.className = "min-w-0 flex-1";
+    const summary = document.createElement("p");
+    summary.className = "break-words text-sm text-slate-700";
+    const actor = document.createElement("span");
+    actor.className = "font-medium text-slate-900";
+    actor.textContent = item.actorName;
+    const action = document.createTextNode(` ${item.action} `);
+    const target = document.createElement("span");
+    target.className = "font-medium text-slate-800";
+    target.textContent = item.target;
+    summary.append(actor, action, target);
+    const time = document.createElement("time");
+    time.className = "mt-1 block text-xs text-slate-400";
+    time.dateTime = item.createdAt;
+    time.textContent = formatRelativeTime(item.createdAt);
+    details.append(summary, time);
+    row.append(avatar, details);
+    list.append(row);
+  }
+}
+
+function renderChat() {
+  const list = document.querySelector("#chat-messages");
+  if (!list) return;
+  list.replaceChildren();
+  if (!chatMessages.length) {
+    const empty = document.createElement("p");
+    empty.className = "py-8 text-center text-sm text-slate-500";
+    empty.textContent = "No messages yet. Start the conversation.";
+    list.append(empty);
+    return;
+  }
+  for (const message of chatMessages) {
+    const ownMessage = message.author === currentUser?._id;
+    const row = document.createElement("div");
+    row.className = `flex ${ownMessage ? "justify-end" : "justify-start"}`;
+    const bubble = document.createElement("article");
+    bubble.className = `max-w-[85%] rounded-2xl px-3.5 py-2.5 ${ownMessage ? "rounded-br-sm bg-indigo-600 text-white" : "rounded-bl-sm bg-slate-100 text-slate-800"}`;
+    if (!ownMessage) {
+      const author = document.createElement("p");
+      author.className = "mb-1 text-xs font-semibold text-indigo-700";
+      author.textContent = message.authorName;
+      bubble.append(author);
+    }
+    const text = document.createElement("p");
+    text.className = "whitespace-pre-wrap break-words text-sm";
+    text.textContent = message.text;
+    const time = document.createElement("time");
+    time.className = `mt-1 block text-right text-[11px] ${ownMessage ? "text-indigo-100" : "text-slate-400"}`;
+    time.dateTime = message.createdAt;
+    time.textContent = formatRelativeTime(message.createdAt);
+    bubble.append(text, time);
+    row.append(bubble);
+    list.append(row);
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+function renderNotifications() {
+  const badge = document.querySelector("#notification-count");
+  const list = document.querySelector("#notification-list");
+  if (!badge || !list) return;
+  badge.textContent = unreadNotifications > 9 ? "9+" : String(unreadNotifications);
+  badge.classList.toggle("hidden", unreadNotifications === 0);
+  list.replaceChildren();
+  if (!notificationItems.length) {
+    const empty = document.createElement("p");
+    empty.className = "p-4 text-sm text-slate-500";
+    empty.textContent = "You’re all caught up.";
+    list.append(empty);
+    return;
+  }
+  for (const item of notificationItems.slice(0, 8)) {
+    const row = document.createElement("div");
+    row.className = "border-b border-slate-100 px-4 py-3 last:border-0";
+    const message = document.createElement("p");
+    message.className = "text-sm text-slate-700";
+    message.textContent = item.message;
+    const time = document.createElement("time");
+    time.className = "mt-1 block text-xs text-slate-400";
+    time.dateTime = item.createdAt;
+    time.textContent = formatRelativeTime(item.createdAt);
+    row.append(message, time);
+    list.append(row);
+  }
+}
+
+function addActivity(item) {
+  if (activityItems.some((current) => current._id === item._id)) return;
+  activityItems = [item, ...activityItems].slice(0, 50);
+  renderActivity();
+  if (notificationsSetting.checked && item.actorName !== currentUser?.name) {
+    notificationItems = [{ message: `${item.actorName} ${item.action} ${item.target}`, createdAt: item.createdAt }, ...notificationItems].slice(0, 8);
+    unreadNotifications += 1;
+    renderNotifications();
+  }
+}
+
+function addChatMessage(message) {
+  if (chatMessages.some((current) => current._id === message._id)) return;
+  chatMessages = [...chatMessages, message].slice(-50);
+  renderChat();
+  if (notificationsSetting.checked && message.author !== currentUser?._id) {
+    notificationItems = [{ message: `${message.authorName}: ${message.text}`, createdAt: message.createdAt }, ...notificationItems].slice(0, 8);
+    unreadNotifications += 1;
+    renderNotifications();
+  }
+}
+
+async function loadWorkspaceActivity() {
+  try {
+    const [activityResult, messageResult] = await Promise.all([
+      apiRequest("/workspace/activity"),
+      apiRequest("/workspace/chat/messages"),
+    ]);
+    const activity = activityResponseSchema.array().safeParse(activityResult);
+    const messages = chatMessageResponseSchema.array().safeParse(messageResult);
+    if (!activity.success || !messages.success) throw new Error("The API returned workspace updates in an unexpected format.");
+    activityItems = [...new Map([...activity.data, ...activityItems].map((item) => [item._id, item])).values()]
+      .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt))
+      .slice(0, 50);
+    chatMessages = [...new Map([...messages.data, ...chatMessages].map((item) => [item._id, item])).values()]
+      .sort((left, right) => new Date(left.createdAt) - new Date(right.createdAt))
+      .slice(-50);
+    renderActivity();
+    renderChat();
+  } catch (error) {
+    setStatusMessage("#realtime-status", `Unable to load workspace updates: ${error.message}`, "error");
+  }
+}
+
+function connectRealtime() {
+  realtimeSocket?.disconnect();
+  realtimeSocket = createSocket(new URL(apiBaseUrl, window.location.origin).origin, { withCredentials: true });
+  realtimeSocket.on("connect", () => {
+    setStatusMessage("#realtime-status", "Live updates connected.", "success");
+  });
+  realtimeSocket.on("connect_error", (error) => {
+    setStatusMessage("#realtime-status", `Live updates unavailable: ${error.message}`, "error");
+  });
+  realtimeSocket.on("activity:new", (item) => {
+    const result = activityResponseSchema.safeParse(item);
+    if (result.success) addActivity(result.data);
+  });
+  realtimeSocket.on("chat:message", (message) => {
+    const result = chatMessageResponseSchema.safeParse(message);
+    if (result.success) addChatMessage(result.data);
+  });
+}
+
 async function loadUsers() {
   setStatusMessage("#user-status", "Loading users from the API...");
   try {
@@ -598,7 +798,7 @@ async function loadAnalytics() {
 
 function showPage() {
   const requestedPage = window.location.hash.slice(1) || "overview";
-  const page = ["overview", "tasks", "analytics", "settings"].includes(requestedPage)
+  const page = ["overview", "tasks", "activity", "analytics", "settings"].includes(requestedPage)
     ? requestedPage
     : "overview";
   if (requestedPage !== page) {
@@ -607,6 +807,7 @@ function showPage() {
   const pageTitles = {
     overview: "Overview",
     tasks: "Tasks",
+    activity: "Activity & chat",
     analytics: "Analytics",
     settings: "Settings",
   };
@@ -647,11 +848,18 @@ async function showWorkspace(user) {
     .join("");
   document.querySelector("#welcome-heading").textContent = `Welcome, ${user.name}`;
   document.querySelector("#admin-user-directory").classList.toggle("hidden", user.role !== "Admin");
+  currentUser = user;
   tasks = [];
   users = [];
-  await loadTasks();
-  if (user.role === "Admin") await loadUsers();
-  else {
+  activityItems = [];
+  chatMessages = [];
+  notificationItems = [];
+  unreadNotifications = 0;
+  renderNotifications();
+  connectRealtime();
+  if (user.role === "Admin") await Promise.all([loadTasks(), loadUsers(), loadWorkspaceActivity()]);
+  else await Promise.all([loadTasks(), loadWorkspaceActivity()]);
+  if (user.role !== "Admin") {
     renderUsers();
     renderAssigneeOptions();
   }
@@ -710,7 +918,18 @@ app.innerHTML = `
       <div class="flex items-center gap-3">
         <span id="current-user-label" class="hidden text-sm text-slate-500 sm:block"></span>
         <button id="logout-button" class="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50" type="button">Sign out</button>
-        <button class="grid h-9 w-9 place-items-center rounded-full text-slate-500 hover:bg-slate-100" type="button" aria-label="Notifications">${icon("bell")}</button>
+        <div class="relative">
+          <button id="notification-button" class="relative grid h-9 w-9 place-items-center rounded-full text-slate-500 hover:bg-slate-100" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="notification-popover">${icon("bell")}
+            <span id="notification-count" class="hidden absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-600 px-1 text-[10px] font-semibold leading-4 text-white"></span>
+          </button>
+          <div id="notification-popover" class="hidden absolute right-0 top-11 z-20 w-80 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+            <div class="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <p class="text-sm font-semibold">Notifications</p>
+              <button id="notification-clear" class="text-xs font-medium text-indigo-700 hover:text-indigo-900" type="button">Mark all read</button>
+            </div>
+            <div id="notification-list" class="max-h-80 overflow-y-auto"></div>
+          </div>
+        </div>
         <div id="user-avatar" class="grid h-9 w-9 place-items-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700" aria-label="User avatar">PW</div>
       </div>
     </header>
@@ -724,6 +943,9 @@ app.innerHTML = `
           </a>
           <a class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" href="#tasks" data-nav="tasks">
             ${icon("check", "h-4 w-4")} Tasks
+          </a>
+          <a class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" href="#activity" data-nav="activity">
+            ${icon("bell", "h-4 w-4")} Activity &amp; chat
           </a>
           <a class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50" href="#analytics" data-nav="analytics">
             ${icon("chart", "h-4 w-4")} Analytics
@@ -747,6 +969,41 @@ app.innerHTML = `
           <p class="mt-1 text-sm text-slate-500">Manage tasks, explore sample analytics, or update your preferences from the navigation.</p>
           <a class="mt-4 inline-flex rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700" href="#tasks">Go to tasks</a>
         </div>
+        </section>
+
+        <section class="hidden" data-page="activity">
+          <div class="mb-6">
+            <h1 class="text-2xl font-semibold tracking-tight">Activity &amp; chat</h1>
+            <p class="mt-1 text-sm text-slate-500">See workspace updates and talk with your team in real time.</p>
+            <p id="realtime-status" class="mt-2 text-sm text-slate-500" role="status" aria-live="polite">Connecting to live updates…</p>
+          </div>
+          <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(320px,420px)]">
+            <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="activity-heading">
+              <div class="mb-2 flex items-center justify-between">
+                <div>
+                  <h2 id="activity-heading" class="font-semibold">Workspace activity</h2>
+                  <p class="mt-1 text-sm text-slate-500">Recent changes from your team.</p>
+                </div>
+                <span class="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">Live</span>
+              </div>
+              <div id="activity-list" class="max-h-[620px] overflow-y-auto"></div>
+            </section>
+            <section class="flex h-[620px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm" aria-labelledby="chat-heading">
+              <div class="border-b border-slate-100 p-5">
+                <h2 id="chat-heading" class="font-semibold">Team chat</h2>
+                <p class="mt-1 text-sm text-slate-500">A shared conversation for your workspace.</p>
+              </div>
+              <div id="chat-messages" class="flex-1 space-y-3 overflow-y-auto p-4" aria-live="polite"></div>
+              <form id="chat-form" class="border-t border-slate-100 p-3">
+                <label class="sr-only" for="chat-input">Write a message</label>
+                <div class="flex items-end gap-2">
+                  <textarea id="chat-input" class="form-control max-h-28 min-h-11 resize-y" maxlength="1000" rows="1" placeholder="Write a message…" required></textarea>
+                  <button id="chat-send" class="shrink-0 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50" type="submit">Send</button>
+                </div>
+                <p id="chat-status" class="mt-2 min-h-4 text-xs text-rose-600" role="status" aria-live="polite"></p>
+              </form>
+            </section>
+          </div>
         </section>
 
         <section class="hidden" data-page="tasks">
@@ -891,6 +1148,9 @@ renderTasks();
 renderUsers();
 renderOverview();
 renderAssigneeOptions();
+renderActivity();
+renderChat();
+renderNotifications();
 document.querySelector("#today-date").textContent = new Intl.DateTimeFormat("en", {
   weekday: "long",
   month: "long",
@@ -922,6 +1182,54 @@ notificationsSetting.addEventListener("change", () => {
 });
 document.querySelector("#analytics-refresh").addEventListener("click", loadAnalytics);
 document.querySelector("#refresh-tasks").addEventListener("click", loadTasks);
+const notificationButton = document.querySelector("#notification-button");
+const notificationPopover = document.querySelector("#notification-popover");
+notificationButton.addEventListener("click", () => {
+  const isOpen = !notificationPopover.classList.contains("hidden");
+  notificationPopover.classList.toggle("hidden", isOpen);
+  notificationButton.setAttribute("aria-expanded", String(!isOpen));
+});
+document.querySelector("#notification-clear").addEventListener("click", () => {
+  unreadNotifications = 0;
+  renderNotifications();
+});
+document.addEventListener("click", (event) => {
+  if (!notificationPopover.contains(event.target) && !notificationButton.contains(event.target)) {
+    notificationPopover.classList.add("hidden");
+    notificationButton.setAttribute("aria-expanded", "false");
+  }
+});
+document.querySelector("#chat-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = document.querySelector("#chat-input");
+  const button = document.querySelector("#chat-send");
+  const text = input.value.trim();
+  const status = document.querySelector("#chat-status");
+  status.textContent = "";
+  if (!text) {
+    status.textContent = "Write a message before sending.";
+    return;
+  }
+  if (!realtimeSocket?.connected) {
+    status.textContent = "Chat is offline. Reconnect before sending.";
+    return;
+  }
+  button.disabled = true;
+  realtimeSocket.timeout(8000).emit("chat:send", { text }, (timeoutError, result) => {
+    if (timeoutError) {
+      status.textContent = "The message could not be delivered. Please try again.";
+      button.disabled = false;
+      return;
+    }
+    if (result?.error) {
+      status.textContent = result.error;
+    } else {
+      input.value = "";
+      status.textContent = "";
+    }
+    button.disabled = false;
+  });
+});
 let registering = false;
 const authForm = document.querySelector("#auth-form");
 const authNameField = document.querySelector("#auth-name-field");
@@ -973,10 +1281,20 @@ document.querySelector("#logout-button").addEventListener("click", async () => {
   button.disabled = true;
   try {
     await apiRequest("/auth/logout", { method: "POST" });
+    realtimeSocket?.disconnect();
+    realtimeSocket = null;
+    currentUser = null;
     tasks = [];
     users = [];
+    activityItems = [];
+    chatMessages = [];
+    notificationItems = [];
+    unreadNotifications = 0;
     renderTasks();
     renderUsers();
+    renderActivity();
+    renderChat();
+    renderNotifications();
     showAuthView();
   } catch (error) {
     setStatusMessage("#task-status", `Unable to sign out: ${error.message}`, "error");

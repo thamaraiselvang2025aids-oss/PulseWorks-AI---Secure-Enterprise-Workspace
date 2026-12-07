@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "node --watch src/server.js"
+    "dev": "node --watch src/server.js",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -20,5 +21,12 @@
     "mongoose": "^8.9.5",
     "multer": "^2.5.0",
     "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "jest": "30.4.2",
+    "supertest": "^7.3.2"
+  },
+  "overrides": {
+    "glob": "14.0.6"
   }
 }

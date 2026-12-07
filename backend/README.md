@@ -9,6 +9,8 @@ Express and Socket.io API for the PulseWorks workspace. Requires Node.js 20+ and
 3. In separate terminals at the repository root, run `npm run dev:api` and `npm run dev`.
 4. The dashboard uses `VITE_API_BASE_URL` from `frontend/.env` (defaults to `http://localhost:3000/api`) and optionally `VITE_ANALYTICS_ENDPOINT` for the public Analytics data source; `GET /api/health` returns a liveness response.
 
+Run the automated authentication and CRUD route tests from this directory with `npm test`. They use mocked models and do not require a MongoDB instance.
+
 Helmet sets security response headers. CORS accepts only configured origins and supports credentialed requests (requests without an `Origin` header are allowed for non-browser clients). JSON request bodies are limited to 10 KB. Routes accept only documented fields, and Mongoose schemas enforce validation and strict field handling. Authentication uses a 24-hour HttpOnly JWT cookie; production cookies use the Secure flag. Passwords are stored as bcrypt hashes and never returned by the API.
 
 Socket.io shares the API HTTP server and authenticates each connection using the same HttpOnly JWT cookie as the REST API. It only accepts configured CORS origins, puts authenticated users in the shared workspace room, and validates/rate-limits chat messages. Activity and chat history are persisted in MongoDB; the API exposes the 50 most recent entries for authenticated users. Chat messages are limited to 1,000 characters and 20 per connection per minute.

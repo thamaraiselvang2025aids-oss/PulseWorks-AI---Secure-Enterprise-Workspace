@@ -69,18 +69,11 @@ const chatMessageResponseSchema = z.object({
   createdAt: z.string(),
 });
 
-const externalTodosSchema = z.array(
-  z.object({
-    id: z.number().int().positive(),
-    title: z.string().trim().min(1).max(200),
-    completed: z.boolean(),
-  }),
-).max(20);
-
 const app = document.querySelector("#app");
 let tasks = [];
 let users = [];
 let tasksLoaded = false;
+let tasksLoadError = null;
 let editingTaskId = null;
 let editingUserId = null;
 let currentUser = null;
@@ -90,18 +83,6 @@ let chatMessages = [];
 let notificationItems = [];
 let unreadNotifications = 0;
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "http://localhost:3000/api").replace(/\/+$/, "");
-const configuredAnalyticsEndpoint = import.meta.env.VITE_ANALYTICS_ENDPOINT
-  || "https://jsonplaceholder.typicode.com/todos?_limit=20";
-let analyticsEndpoint = "https://jsonplaceholder.typicode.com/todos?_limit=20";
-try {
-  const endpointUrl = new URL(configuredAnalyticsEndpoint);
-  if (endpointUrl.protocol === "https:") {
-    analyticsEndpoint = endpointUrl.toString();
-  }
-} catch {
-  // Keep the safe default endpoint when an invalid URL is configured.
-}
-let analyticsLoaded = false;
 
 async function apiRequest(path, { method = "GET", body } = {}) {
   const headers = { Accept: "application/json" };
@@ -352,6 +333,7 @@ function renderAssigneeOptions(selectedId = document.querySelector("#assignedTo"
 }
 
 async function loadTasks() {
+  tasksLoadError = null;
   setStatusMessage("#task-status", "Loading tasks from the API...");
   try {
     const result = taskResponseSchema.array().safeParse(await apiRequest("/tasks"));
@@ -360,8 +342,11 @@ async function loadTasks() {
     tasksLoaded = true;
     renderTasks();
     renderOverview();
+    renderAnalytics();
     setStatusMessage("#task-status", `${tasks.length} tasks loaded.`, "success");
   } catch (error) {
+    tasksLoadError = error.message;
+    renderAnalytics();
     setStatusMessage("#task-status", `Unable to load tasks: ${error.message}`, "error");
   }
 }
@@ -375,6 +360,7 @@ async function updateTask(id, changes) {
   tasks = tasks.map((task) => task._id === id ? result.data : task);
   renderTasks();
   renderOverview();
+  renderAnalytics();
   return result.data;
 }
 
@@ -385,6 +371,7 @@ async function removeTask(task) {
     tasks = tasks.filter((item) => item._id !== task._id);
     renderTasks();
     renderOverview();
+    renderAnalytics();
     setStatusMessage("#task-status", "Task deleted.", "success");
   } catch (error) {
     setStatusMessage("#task-status", `Unable to delete task: ${error.message}`, "error");
@@ -705,95 +692,72 @@ async function removeUser(user) {
   }
 }
 
-function renderExternalAnalytics(items) {
-  const complete = items.filter((item) => item.completed).length;
-  const pending = items.length - complete;
+function renderAnalytics() {
+  const status = document.querySelector("#analytics-status");
+  const refresh = document.querySelector("#analytics-refresh");
   const content = document.querySelector("#analytics-results");
+  if (!status || !refresh || !content) return;
+
+  if (tasksLoadError) {
+    status.textContent = `Unable to load workspace analytics: ${tasksLoadError}`;
+    status.className = "mt-3 text-sm text-rose-700";
+    return;
+  }
+
+  if (!tasksLoaded) {
+    status.textContent = "Loading analytics from your workspace tasks...";
+    status.className = "mt-3 text-sm text-slate-500";
+    return;
+  }
+
+  const complete = tasks.filter((task) => task.status === "Done").length;
+  const inProgress = tasks.filter((task) => task.status === "In progress").length;
+  const overdue = tasks.filter((task) => task.status !== "Done"
+    && task.dueDate
+    && task.dueDate.slice(0, 10) < new Date().toISOString().slice(0, 10)).length;
   content.replaceChildren();
 
   const summary = document.createElement("div");
-  summary.className = "grid gap-4 sm:grid-cols-3";
-  summary.innerHTML = `
-    <div class="rounded-lg bg-slate-50 p-4"><p class="text-sm text-slate-500">Sample items</p><p class="mt-1 text-2xl font-semibold">${items.length}</p></div>
-    <div class="rounded-lg bg-emerald-50 p-4"><p class="text-sm text-emerald-700">Completed</p><p class="mt-1 text-2xl font-semibold text-emerald-800">${complete}</p></div>
-    <div class="rounded-lg bg-amber-50 p-4"><p class="text-sm text-amber-700">Open</p><p class="mt-1 text-2xl font-semibold text-amber-800">${pending}</p></div>`;
+  summary.className = "grid gap-4 sm:grid-cols-2 xl:grid-cols-4";
+  const summaryItems = [
+    { label: "Total tasks", count: tasks.length, tone: "text-slate-900" },
+    { label: "In progress", count: inProgress, tone: "text-indigo-700" },
+    { label: "Completed", count: complete, tone: "text-emerald-700" },
+    { label: "Overdue", count: overdue, tone: "text-rose-700" },
+  ];
+  for (const item of summaryItems) {
+    const card = document.createElement("div");
+    card.className = "rounded-lg bg-slate-50 p-4";
+    const label = document.createElement("p");
+    label.className = "text-sm text-slate-500";
+    label.textContent = item.label;
+    const count = document.createElement("p");
+    count.className = `mt-1 text-2xl font-semibold ${item.tone}`;
+    count.textContent = String(item.count);
+    card.append(label, count);
+    summary.append(card);
+  }
 
   const heading = document.createElement("h3");
   heading.className = "mt-6 font-semibold";
-  heading.textContent = "Sample tasks from the public API";
+  heading.textContent = "Recent workspace tasks";
   const list = document.createElement("ul");
   list.className = "mt-3 divide-y divide-slate-100";
-  for (const item of items.slice(0, 5)) {
+  for (const task of tasks.slice(0, 5)) {
     const row = document.createElement("li");
     row.className = "flex items-center justify-between gap-4 py-3 text-sm";
     const title = document.createElement("span");
     title.className = "min-w-0 break-words text-slate-700";
-    title.textContent = item.title;
-    const status = document.createElement("span");
-    status.className = item.completed ? "shrink-0 text-emerald-700" : "shrink-0 text-slate-500";
-    status.textContent = item.completed ? "Completed" : "Open";
-    row.append(title, status);
+    title.textContent = task.title;
+    const taskStatus = document.createElement("span");
+    taskStatus.className = task.status === "Done" ? "shrink-0 text-emerald-700" : "shrink-0 text-slate-500";
+    taskStatus.textContent = task.status;
+    row.append(title, taskStatus);
     list.append(row);
   }
   content.append(summary, heading, list);
-}
-
-async function loadAnalytics() {
-  const status = document.querySelector("#analytics-status");
-  const refresh = document.querySelector("#analytics-refresh");
-  const results = document.querySelector("#analytics-results");
-  if (!status || !refresh || !results) return;
-
-  status.textContent = "Loading sample analytics…";
-  status.className = "mt-3 text-sm text-slate-500";
-  refresh.disabled = true;
-  refresh.setAttribute("aria-busy", "true");
-  results.setAttribute("aria-busy", "true");
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch(analyticsEndpoint, {
-      method: "GET",
-      mode: "cors",
-      credentials: "omit",
-      redirect: "error",
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
-    });
-    if (!response.ok) throw new Error(`The API returned HTTP ${response.status}.`);
-    if (!response.headers.get("content-type")?.includes("application/json")) {
-      throw new Error("The API returned an unexpected content type.");
-    }
-
-    const body = await response.text();
-    if (body.length > 32_768) throw new Error("The API response exceeded the size limit.");
-    let payload;
-    try {
-      payload = JSON.parse(body);
-    } catch {
-      throw new Error("The API response was not valid JSON.");
-    }
-
-    const result = externalTodosSchema.safeParse(payload);
-    if (!result.success) throw new Error("The API response did not match the expected data format.");
-    renderExternalAnalytics(result.data);
-    status.textContent = "Sample analytics loaded from JSONPlaceholder.";
-    status.className = "mt-3 text-sm text-emerald-700";
-    analyticsLoaded = true;
-  } catch (error) {
-    const message = error instanceof Error && error.name === "AbortError"
-      ? "The analytics request timed out. Try again."
-      : error instanceof Error
-        ? error.message
-        : "An unexpected error occurred.";
-    status.textContent = `Unable to load analytics: ${message}`;
-    status.className = "mt-3 text-sm text-rose-700";
-  } finally {
-    window.clearTimeout(timeout);
-    refresh.disabled = false;
-    refresh.removeAttribute("aria-busy");
-    results.removeAttribute("aria-busy");
-  }
+  status.textContent = `${tasks.length} workspace tasks analyzed from the API.`;
+  status.className = "mt-3 text-sm text-emerald-700";
 }
 
 function showPage() {
@@ -825,7 +789,7 @@ function showPage() {
     else link.removeAttribute("aria-current");
   });
 
-  if (page === "analytics" && !analyticsLoaded) loadAnalytics();
+  if (page === "analytics") renderAnalytics();
 }
 
 function showAuthView(message = "") {
@@ -850,6 +814,8 @@ async function showWorkspace(user) {
   document.querySelector("#admin-user-directory").classList.toggle("hidden", user.role !== "Admin");
   currentUser = user;
   tasks = [];
+  tasksLoaded = false;
+  tasksLoadError = null;
   users = [];
   activityItems = [];
   chatMessages = [];
@@ -1079,14 +1045,14 @@ app.innerHTML = `
         <section class="hidden" data-page="analytics">
           <div class="mb-6">
             <h1 class="text-2xl font-semibold tracking-tight">Analytics</h1>
-            <p class="mt-1 text-sm text-slate-500">A small sample report from a public API, separate from your workspace tasks.</p>
+            <p class="mt-1 text-sm text-slate-500">Live progress insights from your workspace tasks.</p>
           </div>
           <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div class="flex flex-wrap items-center justify-between gap-3">
-              <h2 class="font-semibold">External sample data</h2>
-              <button id="analytics-refresh" class="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60" type="button">Refresh</button>
+              <h2 class="font-semibold">Workspace task insights</h2>
+              <button id="analytics-refresh" class="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50" type="button">Refresh</button>
             </div>
-            <p id="analytics-status" class="mt-3 text-sm text-slate-500" role="status" aria-live="polite">Analytics will load when you open this page.</p>
+            <p id="analytics-status" class="mt-3 text-sm text-slate-500" role="status" aria-live="polite">Analytics will load from your workspace tasks.</p>
             <div id="analytics-results" class="mt-5"></div>
           </div>
         </section>
@@ -1180,7 +1146,7 @@ notificationsSetting.addEventListener("change", () => {
     settingsStatus.textContent = "Unable to save this preference in browser storage.";
   }
 });
-document.querySelector("#analytics-refresh").addEventListener("click", loadAnalytics);
+document.querySelector("#analytics-refresh").addEventListener("click", loadTasks);
 document.querySelector("#refresh-tasks").addEventListener("click", loadTasks);
 const notificationButton = document.querySelector("#notification-button");
 const notificationPopover = document.querySelector("#notification-popover");
@@ -1285,6 +1251,8 @@ document.querySelector("#logout-button").addEventListener("click", async () => {
     realtimeSocket = null;
     currentUser = null;
     tasks = [];
+    tasksLoaded = false;
+    tasksLoadError = null;
     users = [];
     activityItems = [];
     chatMessages = [];
@@ -1357,6 +1325,7 @@ form.addEventListener("submit", async (event) => {
       tasksLoaded = true;
       renderTasks();
       renderOverview();
+      renderAnalytics();
     }
   } catch (error) {
     setStatusMessage("#form-success", `Unable to save task: ${error.message}`, "error");

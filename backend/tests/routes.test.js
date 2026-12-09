@@ -211,6 +211,28 @@ describe("authentication routes", () => {
     expect(failure.body.error.message).toMatch(/incorrect/i);
   });
 
+  test("sets secure cross-site cookies for production deployments", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousSameSite = process.env.COOKIE_SAME_SITE;
+    process.env.NODE_ENV = "production";
+    delete process.env.COOKIE_SAME_SITE;
+
+    try {
+      const response = await request(app)
+        .post("/api/auth/login")
+        .send({ email: "member@example.com", password: "correct horse battery" });
+
+      expect(response.status).toBe(200);
+      expect(response.headers["set-cookie"][0]).toMatch(/SameSite=None/i);
+      expect(response.headers["set-cookie"][0]).toMatch(/Secure/i);
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+      if (previousSameSite === undefined) delete process.env.COOKIE_SAME_SITE;
+      else process.env.COOKIE_SAME_SITE = previousSameSite;
+    }
+  });
+
   test("protects the current-user route and clears the cookie on logout", async () => {
     const unauthorized = await request(app).get("/api/auth/me");
     const currentUser = await request(app)

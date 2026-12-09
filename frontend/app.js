@@ -84,7 +84,7 @@ let notificationItems = [];
 let unreadNotifications = 0;
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "http://localhost:3000/api").replace(/\/+$/, "");
 
-async function apiRequest(path, { method = "GET", body } = {}) {
+async function apiRequest(path, { method = "GET", body, signal } = {}) {
   const headers = { Accept: "application/json" };
   const isFormData = body instanceof FormData;
   if (body !== undefined && !isFormData) headers["Content-Type"] = "application/json";
@@ -92,6 +92,7 @@ async function apiRequest(path, { method = "GET", body } = {}) {
     method,
     credentials: "include",
     headers,
+    signal,
     body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
   });
   const text = await response.text();
@@ -793,6 +794,7 @@ function showPage() {
 }
 
 function showAuthView(message = "") {
+  document.querySelector("#app-loading").classList.add("hidden");
   document.querySelector("#workspace-view").classList.add("hidden");
   const authView = document.querySelector("#auth-view");
   authView.classList.remove("hidden");
@@ -801,6 +803,7 @@ function showAuthView(message = "") {
 }
 
 async function showWorkspace(user) {
+  document.querySelector("#app-loading").classList.add("hidden");
   document.querySelector("#auth-view").classList.add("hidden");
   document.querySelector("#auth-view").classList.remove("flex");
   document.querySelector("#workspace-view").classList.remove("hidden");
@@ -832,16 +835,26 @@ async function showWorkspace(user) {
 }
 
 async function restoreSession() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
   try {
-    const result = authUserSchema.safeParse((await apiRequest("/auth/me")).user);
+    const result = authUserSchema.safeParse((await apiRequest("/auth/me", { signal: controller.signal })).user);
     if (!result.success) throw new Error("The API returned an account in an unexpected format.");
     await showWorkspace(result.data);
   } catch (error) {
-    showAuthView(error.status === 401 ? "" : `Unable to connect to the workspace: ${error.message}`);
+    const message = error.name === "AbortError"
+      ? "The workspace API did not respond. Please try again in a moment."
+      : `Unable to connect to the workspace: ${error.message}`;
+    showAuthView(error.status === 401 ? "" : message);
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 app.innerHTML = `
+  <div id="app-loading" class="flex min-h-screen items-center justify-center bg-slate-50 p-5" role="status">
+    <p class="text-sm text-slate-500">Connecting to your workspace...</p>
+  </div>
   <section id="auth-view" class="hidden min-h-screen items-center justify-center bg-slate-50 p-5">
     <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">
       <div class="mb-6 flex items-center gap-3">
